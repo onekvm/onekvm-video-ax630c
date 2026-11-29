@@ -21,7 +21,7 @@ EIP-130 硬件路径仍需通过 ioctl 提交及搬运数据，多个观看者�
 ## 历史硬件加密实现
 
 旧实验版 `ax630c.so` 同时导出 video ABI 与
-[`onekvm_crypto_backend_query`](../../../onekvm-core/include/onekvm/crypto_backend_v1.h)。
+[`onekvm_crypto_backend_query`](../../include/onekvm/crypto_backend_v1.h)。
 复用 Core 的 Crypto Backend ABI v1，不增加 Pro 专用的应用协议。
 应用先检查 ABI major、`struct_size`、feature 和函数指针，再调用 `probe`。
 完整调用约定见 [Core ABI 文档](../../../onekvm-core/docs/crypto-backend-abi-v1.md)。

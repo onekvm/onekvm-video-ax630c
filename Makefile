@@ -1,6 +1,6 @@
 # Host checks only. Device packages are built by onekvm-distro/scripts/kas.sh.
 CC ?= gcc
-INC := -Ibuild/include -I../onekvm-core/include -I../onekvm-generic-v4l2/include -Ithird_party/vcenc-ewl
+INC := -Ibuild/include -Iinclude -I../onekvm-generic-v4l2/include -Ithird_party/vcenc-ewl
 JPEG_CFLAGS ?= $(shell pkg-config --cflags libjpeg 2>/dev/null)
 JPEG_LIBS ?= -ljpeg
 CFLAGS := -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden $(INC) $(JPEG_CFLAGS)
@@ -31,18 +31,18 @@ TRANSFORM := ../onekvm-generic-v4l2/src/v4l2_transform.c
 build/tdp-v4l2-test: tests/tdp-v4l2-test.c $(TRANSFORM) | build
 	$(CC) -O2 -Wall -Wextra $(INC) -o $@ $^
 
-build/ax630c.so: Makefile $(TRANSFORM) src/ax630c_video.c src/ax_platform.h src/ax_pacing.h src/ax_rate.c src/ax_rate.h src/ax_edid.c src/ax_edid.h src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c src/ax_snapshot.h src/ax_tdp.h src/ax_display.h $(wildcard third_party/vcenc-ewl/*.h) ../onekvm-core/include/onekvm/video_backend_v1.h | build
+build/ax630c.so: Makefile $(TRANSFORM) src/ax630c_video.c src/ax_platform.h src/ax_pacing.h src/ax_rate.c src/ax_rate.h src/ax_edid.c src/ax_edid.h src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c src/ax_snapshot.h src/ax_tdp.h src/ax_display.h $(wildcard third_party/vcenc-ewl/*.h) include/onekvm/video_backend_v1.h | build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/ax630c_video.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c $(TRANSFORM) -lm $(JPEG_LIBS)
 
 build/abi-smoke: tests/abi-smoke.c build/ax630c.so | build
 	$(CC) -O2 -Wall $(INC) -o $@ tests/abi-smoke.c -ldl
 
-build/crypto-abi-test: tests/crypto-abi-test.c ../onekvm-core/include/onekvm/crypto_backend_v1.h | build
+build/crypto-abi-test: tests/crypto-abi-test.c include/onekvm/crypto_backend_v1.h | build
 	$(CC) -O2 -Wall -Wextra $(INC) -o $@ tests/crypto-abi-test.c -ldl -lcrypto -pthread
 
 # Legacy hardware implementation tests use a separate mock DSO. The production
 # video backend does not compile or export the crypto provider.
-build/crypto-mock.so: src/ax_crypto.c tests/crypto-mock.c build/include/linux/axera_eip130.h ../onekvm-core/include/onekvm/crypto_backend_v1.h | build
+build/crypto-mock.so: src/ax_crypto.c tests/crypto-mock.c build/include/linux/axera_eip130.h include/onekvm/crypto_backend_v1.h | build
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=open -Wl,--wrap=close -Wl,--wrap=ioctl -o $@ src/ax_crypto.c tests/crypto-mock.c -lcrypto
 
 .PHONY: crypto-check
