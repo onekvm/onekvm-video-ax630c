@@ -29,8 +29,6 @@ python __anonymous() {
     paths = [d.getVar('AXERA_EIP130_UAPI'),
              '/sources/onekvm-generic-v4l2/src/v4l2_transform.c',
              '/sources/onekvm-generic-v4l2/include/onekvm/v4l2_transform.h']
-    paths += ['/sources/onekvm-core/include/onekvm/' + name for name in
-              ('video_backend_v1.h', 'vdec_backend_v1.h')]
     d.appendVarFlag('do_compile', 'file-checksums', ''.join(' %s:True' % path for path in paths))
 }
 do_compile() {
@@ -39,7 +37,7 @@ do_compile() {
     ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -fPIC -fvisibility=hidden -shared -pthread \
         $(pkg-config --cflags gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0) \
         -I${B}/include -I${S}/third_party/vcenc-ewl \
-        -I/sources/onekvm-core/include \
+        -I${S}/include \
         -I/sources/onekvm-generic-v4l2/include \
         -o ${B}/${AXERA_BACKEND}.so \
         ${S}/src/ax630c_video.c ${S}/src/ax_rate.c ${S}/src/ax_edid.c ${S}/src/ax_no_signal.c ${S}/src/ax_display.c ${S}/src/ax_tdp.c ${S}/src/ax_snapshot.c \
@@ -47,7 +45,7 @@ do_compile() {
         $(pkg-config --libs gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0) -lm -ljpeg
     ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -DAX630C_STANDALONE -pthread \
         -I${B}/include -I${S}/third_party/vcenc-ewl \
-        -I/sources/onekvm-core/include \
+        -I${S}/include \
         -I/sources/onekvm-generic-v4l2/include \
         -o ${B}/ax630c-once \
         ${S}/src/ax630c_video.c ${S}/src/ax_rate.c ${S}/src/ax_edid.c ${S}/src/ax_no_signal.c ${S}/src/ax_display.c ${S}/src/ax_tdp.c ${S}/src/ax_snapshot.c \
@@ -59,7 +57,7 @@ do_compile() {
         /sources/onekvm-generic-v4l2/src/v4l2_transform.c
     ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -o ${B}/ax630c-snapshot-conversion-test \
         ${S}/tests/snapshot-conversion-test.c ${S}/src/ax_snapshot.c -lm -ljpeg
-    ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -I${B}/include -I/sources/onekvm-core/include \
+    ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -I${B}/include -I${S}/include \
         -o ${B}/ax630c-vdec-test ${S}/tests/vdec-abi-test.c -ldl -pthread
     ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -fPIC -shared -I${S}/third_party/vcenc-ewl \
         -o ${B}/ax630c-schedule-trace.so ${S}/tools/ax630c-schedule-trace.c -ldl -pthread
