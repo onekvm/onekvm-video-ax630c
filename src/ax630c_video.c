@@ -204,6 +204,8 @@ struct ax_encoder {
     uint64_t scale_retry_at_ms;
     struct ax_jenc_header jpeg_header;
     uint32_t jpeg_input_stride;
+    int jpeg_quality_limit;
+    unsigned jpeg_quality_frames;
 };
 
 static void ax_err(char *error, uint32_t cap, const char *msg)
@@ -1055,7 +1057,9 @@ static int ax_encoder_alloc_framebuf(struct ax_encoder *enc, uint32_t width,
             .w = width, .h = height,
             .off_out = ax_jenc_stride(width) * ((height + 15) & ~15u),
         };
-        enc->geom.span = enc->geom.off_out + AX_JENC_OUTPUT;
+        enc->geom.span = enc->geom.off_out + ax_jenc_output_capacity(width, height);
+        enc->jpeg_quality_limit = 100;
+        enc->jpeg_quality_frames = 0;
     } else if (vcenc_geom_check((int)width, (int)height, &why) ||
         vcenc_geom_build(&enc->geom, (int)width, (int)height)) {
         ax_err(error, error_cap, why ? why : "geometry unsupported");
@@ -1150,13 +1154,13 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
     return 0;
 }
 
-static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
+static int ax_jenc_encode_once(struct ax_encoder *enc, int quality, bool *wait_failed)
 {
     struct exchange_parameter ex = { .module_type = AX_JENC_MODULE };
     struct framebuf_sync_parameter sync = { .bus_addr = enc->fb.bus_addr };
     struct ax_jenc_header *header = &enc->jpeg_header;
     uint8_t *out = enc->fb_map + enc->geom.off_out;
-    int quality = 1 + (int)(enc->rate.quality * 99 + 0.5);
+    uint32_t capacity = enc->geom.span - enc->geom.off_out;
     uint32_t *slot;
     volatile uint32_t *regs;
     uint64_t status;
@@ -1184,7 +1188,7 @@ static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
     regs = (void *)(enc->status + STATUS_SLOT_REG_OFF(id, 0));
     slot = enc->cmd + (size_t)id * (enc->mem.cmd_unit_size / sizeof(*slot));
     ax_jenc_build_cmd(slot, header, input, stride,
-                       enc->fb.bus_addr + enc->geom.off_out, status);
+                       enc->fb.bus_addr + enc->geom.off_out, capacity, status);
     memset((void *)regs, 0, 512 * sizeof(*regs));
     ex.cmdbuf_size = AX_JENC_WORDS * sizeof(*slot);
     start = ax_now_ns();
@@ -1200,12 +1204,17 @@ static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
     }
     enc->packet_pts = ax_now_ns();
     enc->encode_ns = enc->packet_pts - start;
-    len = (size_t)regs[9] + header->size;
+    uint32_t scan_bytes = regs[9];
     const uint32_t irq = regs[1];
     ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_CMDBUF, &id);
-    if (result != CMDBUF_EXE_STATUS_OK || !(irq & 4) ||
-        len <= header->size + 2 || len > AX_JENC_OUTPUT)
+    if (result != CMDBUF_EXE_STATUS_OK || (irq & AX_JENC_IRQ_FAULTS))
         return -EBADMSG;
+    if ((irq & AX_JENC_IRQ_BUFFER_FULL) ||
+        ((irq & AX_JENC_IRQ_FRAME_READY) && scan_bytes > capacity - header->size))
+        return -EOVERFLOW;
+    if (!(irq & AX_JENC_IRQ_FRAME_READY) || scan_bytes <= 2)
+        return -EBADMSG;
+    len = (size_t)scan_bytes + header->size;
     sync.offset = enc->geom.off_out;
     sync.size = len;
     sync.for_cpu = 1;
@@ -1218,6 +1227,30 @@ static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
     enc->packet_key = 1;
     atomic_store(&enc->color_info, 8u | (ONEKVM_VIDEO_COLOR_RANGE_FULL << 8));
     return 0;
+}
+
+static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
+{
+    const int requested = 1 + (int)(enc->rate.quality * 99 + 0.5);
+    int quality = requested < enc->jpeg_quality_limit ? requested : enc->jpeg_quality_limit;
+    int rc;
+
+    /* Keep the same TDP import or local input until this frame finishes. */
+    for (;;) {
+        rc = ax_jenc_encode_once(enc, quality, wait_failed);
+        if (rc != -EOVERFLOW || quality == 1)
+            break;
+        quality = quality > 5 ? quality - 5 : 1;
+        enc->jpeg_quality_limit = quality;
+        enc->jpeg_quality_frames = 0;
+    }
+    if (rc)
+        enc->jpeg_quality_frames = 0;
+    else if (enc->jpeg_quality_limit < requested && ++enc->jpeg_quality_frames >= 120) {
+        enc->jpeg_quality_limit++;
+        enc->jpeg_quality_frames = 0;
+    }
+    return rc;
 }
 
 static void ax_copy_yuyv(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,

@@ -12,7 +12,10 @@
 
 #define AX_JENC_DEV "/dev/es_jenc"
 #define AX_JENC_MODULE 3
-#define AX_JENC_OUTPUT (2u * 1024u * 1024u)
+#define AX_JENC_PACKET_LIMIT ((4u << 20) - 1)
+#define AX_JENC_IRQ_FRAME_READY 0x004u
+#define AX_JENC_IRQ_BUFFER_FULL 0x020u
+#define AX_JENC_IRQ_FAULTS (0x008u | 0x010u | 0x040u | 0x200u)
 #define AX_JENC_WORDS 578
 #define AX_JENC_MAX_W 1920u
 #define AX_JENC_MAX_H 1080u
@@ -20,6 +23,15 @@
 static inline uint32_t ax_jenc_stride(uint32_t width)
 {
     return ((width + 15) & ~15u) * 2;
+}
+
+static inline uint32_t ax_jenc_output_capacity(uint32_t width, uint32_t height)
+{
+    /* Two bytes per padded pixel plus header space, bounded by Tight's
+     * 22-bit JPEG length field and the Web multipart receiver. */
+    uint32_t bytes = ax_jenc_stride(width) * ((height + 15) & ~15u) + 4096;
+
+    return bytes < AX_JENC_PACKET_LIMIT ? bytes : AX_JENC_PACKET_LIMIT;
 }
 
 static uint8_t ax_jenc_sample(int v)
@@ -245,7 +257,7 @@ done:
 
 static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header,
                              uint32_t input, uint32_t stride, uint32_t output,
-                             uint64_t status)
+                             uint32_t capacity, uint64_t status)
 {
     uint32_t *sw = cmd + 4;
     unsigned i = 516;
@@ -261,7 +273,7 @@ static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header
     sw[4] = 0x80000000;
     sw[5] = (aligned_w / 8) << 20 | (aligned_h / 8) << 8;
     sw[8] = output + header->size;
-    sw[9] = AX_JENC_OUTPUT - header->size;
+    sw[9] = capacity - header->size;
     sw[12] = input;
     sw[20] = stride << 16;
     sw[38] = 2u << 28;         /* packed YUYV */

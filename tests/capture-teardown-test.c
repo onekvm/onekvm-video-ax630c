@@ -17,15 +17,80 @@ void __wrap_onekvm_v4l2_transform_destroy(struct onekvm_v4l2_transform *transfor
 }
 
 static unsigned released_jpeg_imports;
+static unsigned jpeg_dma_attempts, jpeg_rgb_attempts;
+static struct ax_encoder *active_jenc;
+static unsigned jenc_jobs;
+static bool jenc_overflow;
+
+int __wrap_ax_tdp_jpeg_yuyv_acquire(struct ax_tdp *tdp,
+    struct onekvm_v4l2_transform_frame *frame, uint32_t width, uint32_t height,
+    int fd, uint32_t stride, uint32_t input_width, uint32_t input_height,
+    int full_range, int *recreated)
+{
+    assert(fd == 789);
+    *recreated = 0;
+    jpeg_dma_attempts++;
+    return -ENOTSUP;
+}
+
+int __wrap_ax_tdp_jpeg_rgb_acquire(struct ax_tdp *tdp,
+    struct onekvm_v4l2_transform_frame *frame, uint32_t width, uint32_t height,
+    int fd, uint32_t stride, uint32_t input_width, uint32_t input_height,
+    int full_range)
+{
+    assert(fd == 789);
+    jpeg_rgb_attempts++;
+    return -EIO;
+}
 
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
+    if (fd == 567) {
+        struct ax_encoder *enc = active_jenc;
+
+        switch (request) {
+        case HANTRO_IOCH_SYNC_FRAMEBUF:
+        case HANTRO_IOCH_RESERVE_CMDBUF:
+        case HANTRO_IOCH_RELEASE_CMDBUF:
+            return 0;
+        case HANTRO_IOCH_LINK_RUN_CMDBUF:
+            assert(enc->cmd[16] == enc->scale_phys);
+            jenc_jobs++;
+            return 0;
+        case HANTRO_IOCH_WAIT_CMDBUF: {
+            uint32_t *regs = (void *)(enc->status + STATUS_SLOT_REG_OFF(0, 0));
+            uint8_t *scan = enc->fb_map + enc->geom.off_out + enc->jpeg_header.size;
+
+            if (jenc_overflow) {
+                jenc_overflow = false;
+                regs[1] = AX_JENC_IRQ_BUFFER_FULL;
+                return 0;
+            }
+            regs[1] = AX_JENC_IRQ_FRAME_READY;
+            regs[9] = 3;
+            scan[0] = 0;
+            scan[1] = 0xff;
+            scan[2] = 0xd9;
+            return 0;
+        }
+        default:
+            assert(!"unexpected JENC ioctl");
+            return -1;
+        }
+    }
     if (fd == 456) {
         assert(pins == 0 && request == HANTRO_IOCH_RELEASE_DMABUF);
         released_jpeg_imports++;
         return 0;
     }
     assert(fd == 123 && pins == 0);
+    if (request == VIDIOC_EXPBUF) {
+        va_list ap;
+        va_start(ap, request);
+        va_arg(ap, struct v4l2_exportbuffer *)->fd = 789;
+        va_end(ap);
+        return 0;
+    }
     assert(request == VIDIOC_STREAMOFF || request == VIDIOC_REQBUFS ||
            request == VIDIOC_QBUF);
     if (request == VIDIOC_QBUF)
@@ -35,9 +100,64 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
 
 int __wrap_close(int fd)
 {
+    if (fd == 789)
+        return 0;
     assert(fd == 123 && pins == 0);
     closes++;
     return 0;
+}
+
+static void test_jpeg_dma_retry_backoff(struct ax_source *src)
+{
+    struct ax_encoder jpeg = { .venc_fd = -1 };
+    src->cap_fd = 123;
+    ax_tdp_init(&jpeg.scale_hw);
+    assert(ax_jenc_copy_capture(&jpeg, src, 0, 64) == -EIO);
+    assert(jpeg_dma_attempts == 1 && jpeg_rgb_attempts == 1);
+    assert(jpeg.scale_retry_delay_ms == 250);
+
+    /* Keep the fixture independent of scheduler delays. */
+    jpeg.scale_retry_at_ms = ax_now_ms() + 10000;
+    assert(ax_jenc_copy_capture(&jpeg, src, 0, 64) == -EIO);
+    assert(jpeg_dma_attempts == 1 && jpeg_rgb_attempts == 2);
+
+    jpeg.scale_retry_at_ms = 0;
+    assert(ax_jenc_copy_capture(&jpeg, src, 0, 64) == -EIO);
+    assert(jpeg_dma_attempts == 2 && jpeg_rgb_attempts == 3);
+    assert(jpeg.scale_retry_delay_ms == 500);
+    src->cap_fd = -1;
+}
+
+static void test_jenc_retries_overflow_on_same_input(void)
+{
+    uint32_t cmd[AX_JENC_WORDS];
+    uint32_t status[(STATUS_SLOT_REG_OFF(0, 0) / sizeof(uint32_t)) + 512];
+    struct ax_encoder jpeg = {
+        .venc_fd = 567, .codec = ONEKVM_VIDEO_CODEC_MJPEG,
+        .cmd = cmd, .status = (uint8_t *)status,
+        .scale_phys = 0x40000000, .jpeg_input_stride = 64,
+        .geom = { .w = 32, .h = 32, .off_out = 2048 },
+        .fb = { .bus_addr = 0x50000000 }, .rate = { .quality = 1 },
+        .jpeg_quality_limit = 100,
+    };
+    bool wait_failed = false;
+
+    jpeg.geom.span = jpeg.geom.off_out + ax_jenc_output_capacity(32, 32);
+    jpeg.fb.size = jpeg.geom.span;
+    jpeg.fb_map = calloc(1, jpeg.fb.size);
+    assert(jpeg.fb_map);
+    active_jenc = &jpeg;
+    jenc_overflow = true;
+    assert(ax_jenc_encode(&jpeg, &wait_failed) == 0);
+    assert(!wait_failed && jenc_jobs == 2 && jpeg.jpeg_header.quality == 95);
+    assert(jpeg.packet_len == jpeg.jpeg_header.size + 3);
+    assert(ax_jenc_encode(&jpeg, &wait_failed) == 0);
+    assert(jenc_jobs == 3 && jpeg.jpeg_header.quality == 95);
+    jpeg.jpeg_quality_frames = 119;
+    assert(ax_jenc_encode(&jpeg, &wait_failed) == 0 && jpeg.jpeg_header.quality == 95);
+    assert(ax_jenc_encode(&jpeg, &wait_failed) == 0 && jpeg.jpeg_header.quality == 96);
+    free(jpeg.fb_map);
+    active_jenc = NULL;
 }
 
 static void test_shared_capture(struct ax_source *src)
@@ -206,6 +326,8 @@ int main(void)
     test_shared_capture(&src);
     test_capture_waits_for_venc(&src);
     test_capture_releases_jpeg_scale(&src);
+    test_jpeg_dma_retry_backoff(&src);
+    test_jenc_retries_overflow_on_same_input();
     test_encoder_output_limit();
     puts("capture teardown: drain previews, release all DMA-BUF borrowers (preview, snapshot, encoder scaler) before VIN, failed-open cleanup PASS");
     return 0;

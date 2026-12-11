@@ -73,9 +73,10 @@ static void check_header(void)
     jpeg_destroy_decompress(&decoder);
 
     const unsigned stride = w * 2 + 32;
-    ax_jenc_build_cmd(command, &hdr, 0x48000000, stride, 0x50000000, 0x44000000);
+    const uint32_t capacity = ax_jenc_output_capacity(w, h);
+    ax_jenc_build_cmd(command, &hdr, 0x48000000, stride, 0x50000000, capacity, 0x44000000);
     assert(command[12] == 0x50000000 + hdr.size);
-    assert(command[13] == AX_JENC_OUTPUT - hdr.size);
+    assert(command[13] == capacity - hdr.size);
     assert(command[16] == 0x48000000 && command[24] == (stride << 16));
     assert(command[214] == (stride << 11));
     assert(command[563] == 0x44000000 && command[574] == JMP_TAIL_WORD);
@@ -116,13 +117,17 @@ static void check_padded_geometry(void)
     assert(ax_jenc_stride(1920) == 3840);
     assert(stride == 2752);
     assert(ax_jenc_header_prepare(&header, 1366, 769, 50) == 0);
-    ax_jenc_build_cmd(command, &header, 0x48000000, stride, 0x50000000, 0x44000000);
+    const uint32_t capacity = ax_jenc_output_capacity(1366, 769);
+    ax_jenc_build_cmd(command, &header, 0x48000000, stride, 0x50000000, capacity, 0x44000000);
 
     uint32_t *registers = command + 4;
     assert(registers[5] == (172u << 20 | 98u << 8));
     assert(registers[20] == 2752u << 16);
     assert(registers[210] == 2752u << 11);
-    assert(registers[9] + header.size == AX_JENC_OUTPUT);
+    assert(registers[9] + header.size == capacity);
+    assert(capacity < ax_jenc_output_capacity(1920, 1080));
+    assert(ax_jenc_output_capacity(1920, 1080) > 2u << 20);
+    assert(ax_jenc_output_capacity(1920, 1080) <= AX_JENC_PACKET_LIMIT);
 }
 
 int main(void)

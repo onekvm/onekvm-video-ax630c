@@ -285,6 +285,10 @@ Pro 的 AX630C JENC 使用独立的 VCMD 队列、IRQ 与时钟。后端通过
 的全范围 4:2:0 JPEG。Pro 的 MJPEG 输出限制于 1920×1080，超出上限的图像
 等比缩小。适用于 4K HDMI 输入的 H.26x 路径保留原输出规格。Go 不开放 MJPEG。
 
+JPEG 输出按对齐后的像素数每像素预留两字节，另留 4 KiB 帧头空间，上限为
+Tight 传输的 4 MiB 减一字节。JENC 报告容量不足时，保留同一输入帧并降低
+量化质量重编。后续帧沿用降质后的上限，连续成功 120 帧后才提高一级。
+
 Web 的 MJPEG 模式消费主编码器的 HTTP multipart 流。VNC 可使用绑定同一
 source 的次编码器。source 只打开一条 VIN 队列，H.26x 活跃时由 H.26x
 出队并把最新采集槽借给 JPEG。H.26x 未产出采集帧时，JPEG 可从同一队列
