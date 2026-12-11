@@ -60,6 +60,16 @@ struct dmabuf_import_parameter {
 #define HANTRO_IOCH_IMPORT_DMABUF         _IOWR(HANTRO_IOC_MAGIC, 38, struct dmabuf_import_parameter)
 #define HANTRO_IOCH_RELEASE_DMABUF        _IOWR(HANTRO_IOC_MAGIC, 39, struct dmabuf_import_parameter)
 
+struct framebuf_sync_parameter {
+	unsigned long bus_addr;
+	uint32_t offset;
+	uint32_t size;
+	uint32_t for_cpu;
+};
+
+#define HANTRO_IOCH_CACHE_FRAMEBUF        _IO(HANTRO_IOC_MAGIC, 40)
+#define HANTRO_IOCH_SYNC_FRAMEBUF         _IOW(HANTRO_IOC_MAGIC, 41, struct framebuf_sync_parameter)
+
 /* module_type (vc8000_driver.h:256) */
 #define VCMD_TYPE_ENCODER 0
 

@@ -18,7 +18,7 @@ void ax_tdp_close(struct ax_tdp *tdp)
 static int ax_tdp_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
                           uint32_t dw, uint32_t dh,
                          int input_fd, uint32_t stride, uint32_t sw, uint32_t sh,
-                         int fit)
+                         int fit, int full_range)
 {
     uint32_t w, h;
     int rc;
@@ -39,7 +39,9 @@ static int ax_tdp_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame
         .width = sw, .height = sh, .stride = stride, .pixel_format = V4L2_PIX_FMT_YUYV,
         .crop_width = sw, .crop_height = sh, .output_width = w, .output_height = h,
         .colorspace = V4L2_COLORSPACE_REC709, .ycbcr_enc = V4L2_YCBCR_ENC_709,
-        .quantization = V4L2_QUANTIZATION_LIM_RANGE, .xfer_func = V4L2_XFER_FUNC_709,
+        .quantization = full_range ? V4L2_QUANTIZATION_FULL_RANGE :
+                                     V4L2_QUANTIZATION_LIM_RANGE,
+        .xfer_func = V4L2_XFER_FUNC_709,
     };
     if (!onekvm_v4l2_transform_matches(tdp->transform, &config)) {
         ax_tdp_close(tdp);
@@ -53,9 +55,10 @@ static int ax_tdp_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame
     return 0;
 }
 
-int ax_tdp_scale_yuyv(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
-                      uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
-                      uint32_t sw, uint32_t sh, int *recreated)
+static int ax_tdp_yuyv_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
+                               uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
+                               uint32_t sw, uint32_t sh, int *recreated,
+                               int jpeg, int full_range)
 {
     int rc;
     if (!frame || !recreated || !dw || !dh || (dw & 1u) || dw > 4096 || dh > 2400 ||
@@ -66,9 +69,16 @@ int ax_tdp_scale_yuyv(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *fr
         .width = sw, .height = sh, .stride = stride, .pixel_format = V4L2_PIX_FMT_YUYV,
         .crop_width = sw, .crop_height = sh, .output_width = dw, .output_height = dh,
         .colorspace = V4L2_COLORSPACE_REC709, .ycbcr_enc = V4L2_YCBCR_ENC_709,
-        .quantization = V4L2_QUANTIZATION_LIM_RANGE, .xfer_func = V4L2_XFER_FUNC_709,
+        .quantization = full_range ? V4L2_QUANTIZATION_FULL_RANGE :
+                                     V4L2_QUANTIZATION_LIM_RANGE,
+        .xfer_func = V4L2_XFER_FUNC_709,
         .output_pixel_format = V4L2_PIX_FMT_YUYV,
     };
+    if (jpeg) {
+        config.output_colorspace = V4L2_COLORSPACE_JPEG;
+        config.output_ycbcr_enc = V4L2_YCBCR_ENC_601;
+        config.output_quantization = V4L2_QUANTIZATION_FULL_RANGE;
+    }
     if (!onekvm_v4l2_transform_matches(tdp->transform, &config)) {
         ax_tdp_close(tdp);
         rc = onekvm_v4l2_transform_create("/dev/onekvm-vproc", &config, &tdp->transform);
@@ -82,6 +92,20 @@ int ax_tdp_scale_yuyv(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *fr
     return 0;
 }
 
+int ax_tdp_scale_yuyv(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
+                      uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
+                      uint32_t sw, uint32_t sh, int *recreated)
+{
+    return ax_tdp_yuyv_acquire(tdp, frame, dw, dh, input_fd, stride, sw, sh, recreated, 0, 0);
+}
+
+int ax_tdp_jpeg_yuyv_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
+                              uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
+                              uint32_t sw, uint32_t sh, int full_range, int *recreated)
+{
+    return ax_tdp_yuyv_acquire(tdp, frame, dw, dh, input_fd, stride, sw, sh, recreated, 1, full_range);
+}
+
 int ax_tdp_export_output(struct ax_tdp *tdp, int *dma_buf_fd)
 {
     return onekvm_v4l2_transform_export_output(tdp->transform, dma_buf_fd);
@@ -93,7 +117,7 @@ int ax_tdp_convert(struct ax_tdp *tdp, uint8_t *out, uint32_t dw, uint32_t dh,
     if (dw > 640 || dh > 360) return -EINVAL;
     if (!out) return -EINVAL;
     struct onekvm_v4l2_transform_frame frame;
-    int rc = ax_tdp_acquire(tdp, &frame, dw, dh, input_fd, stride, sw, sh, 1);
+    int rc = ax_tdp_acquire(tdp, &frame, dw, dh, input_fd, stride, sw, sh, 1, 0);
     if (rc) return rc;
     uint32_t w = frame.width, h = frame.height;
     uint32_t left = (dw - w) / 2u, top = (dh - h) / 2u;
@@ -116,7 +140,16 @@ int ax_tdp_snapshot_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_fra
                     int input_fd, uint32_t stride, uint32_t sw, uint32_t sh)
 {
     if (dw & 1u) return -EINVAL;
-    return ax_tdp_acquire(tdp, frame, dw, dh, input_fd, stride, sw, sh, 0);
+    return ax_tdp_acquire(tdp, frame, dw, dh, input_fd, stride, sw, sh, 0, 0);
+}
+
+int ax_tdp_jpeg_rgb_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
+                             uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
+                             uint32_t sw, uint32_t sh, int full_range)
+{
+    if (dw & 1u)
+        return -EINVAL;
+    return ax_tdp_acquire(tdp, frame, dw, dh, input_fd, stride, sw, sh, 0, full_range);
 }
 
 void ax_tdp_snapshot_release(struct ax_tdp *tdp)

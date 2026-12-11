@@ -14,10 +14,21 @@ test-lt6911:
 
 all: host
 
-host: build/edid-quiesce-test build/ax630c.so build/abi-smoke build/no-signal-test build/display-test build/display-capture-test build/hevc-header-test build/edid-test build/rate-control-test build/vcenc-rc-test build/snapshot-test build/pacing-capture-test build/encoder-buffer-test build/snapshot-conversion-test build/tdp-cache-test build/input-format-test build/capture-teardown-test build/ax630c-schedule-trace.so
+host: build/edid-quiesce-test build/ax630c.so build/abi-smoke build/no-signal-test build/display-test build/display-capture-test build/hevc-header-test build/edid-test build/rate-control-test build/vcenc-rc-test build/snapshot-test build/pacing-capture-test build/encoder-buffer-test build/snapshot-conversion-test build/tdp-cache-test build/input-format-test build/capture-teardown-test build/ax630c-schedule-trace.so build/jenc-header-test build/tdp-v4l2-test
 
 build:
 	mkdir -p build
+
+build/ax630c.so build/edid-quiesce-test build/display-capture-test build/snapshot-test \
+build/pacing-capture-test build/encoder-buffer-test build/input-format-test \
+build/capture-teardown-test: src/ax_mjpeg.h
+
+build/jenc-header-test: tests/jenc-header-test.c src/ax_mjpeg.h third_party/vcenc-ewl/vcmd_abi.h | build
+	$(CC) $(CFLAGS) -o $@ $< $(JPEG_LIBS)
+
+.PHONY: test-jenc
+test-jenc: build/jenc-header-test
+	./build/jenc-header-test
 
 build/ax630c-schedule-trace.so: tools/ax630c-schedule-trace.c third_party/vcenc-ewl/vcmd_abi.h | build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -ldl
@@ -29,7 +40,8 @@ build/include/linux/axera_eip130.h: ../linux-6.18-ax620e/include/uapi/linux/axer
 TRANSFORM := ../onekvm-generic-v4l2/src/v4l2_transform.c
 
 build/tdp-v4l2-test: tests/tdp-v4l2-test.c $(TRANSFORM) | build
-	$(CC) -O2 -Wall -Wextra $(INC) -o $@ $^
+	$(CC) -O2 -Wall -Wextra $(INC) -DONEKVM_TDP_HOST_TEST \
+	    -Wl,--wrap=open -Wl,--wrap=close -Wl,--wrap=ioctl -o $@ $^
 
 build/ax630c.so: Makefile $(TRANSFORM) src/ax630c_video.c src/ax_platform.h src/ax_pacing.h src/ax_rate.c src/ax_rate.h src/ax_edid.c src/ax_edid.h src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c src/ax_snapshot.h src/ax_tdp.h src/ax_display.h $(wildcard third_party/vcenc-ewl/*.h) include/onekvm/video_backend_v1.h | build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ src/ax630c_video.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c $(TRANSFORM) -lm $(JPEG_LIBS)
@@ -77,7 +89,7 @@ build/input-format-test: tests/input-format-test.c src/ax630c_video.c src/ax_pac
 	$(CC) $(CFLAGS) -pthread -Wl,--wrap=fopen -Wl,--wrap=open -o $@ tests/input-format-test.c src/ax_snapshot.c src/ax_tdp.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c $(TRANSFORM) -lm $(JPEG_LIBS)
 
 build/capture-teardown-test: tests/capture-teardown-test.c src/ax630c_video.c src/ax_pacing.h src/ax_snapshot.c src/ax_tdp.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c $(TRANSFORM) | build
-	$(CC) $(CFLAGS) -pthread -Wl,--wrap=onekvm_v4l2_transform_destroy -Wl,--wrap=ioctl -Wl,--wrap=close -o $@ tests/capture-teardown-test.c src/ax_snapshot.c src/ax_tdp.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c $(TRANSFORM) -lm $(JPEG_LIBS)
+	$(CC) $(CFLAGS) -pthread -Wl,--wrap=onekvm_v4l2_transform_destroy -Wl,--wrap=ioctl -Wl,--wrap=close -Wl,--wrap=ax_tdp_jpeg_yuyv_acquire -Wl,--wrap=ax_tdp_jpeg_rgb_acquire -o $@ tests/capture-teardown-test.c src/ax_snapshot.c src/ax_tdp.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c $(TRANSFORM) -lm $(JPEG_LIBS)
 
 build/snapshot-conversion-test: tests/snapshot-conversion-test.c src/ax_snapshot.c src/ax_snapshot.h | build
 	$(CC) $(CFLAGS) -o $@ tests/snapshot-conversion-test.c src/ax_snapshot.c -lm $(JPEG_LIBS)
@@ -101,6 +113,8 @@ build/hevc-header-test: tests/hevc-header-test.c third_party/vcenc-ewl/vcenc_hev
 	$(CC) -O2 -Wall $(INC) -o $@ tests/hevc-header-test.c
 
 smoke: host
+	./build/jenc-header-test
+	./build/tdp-v4l2-test host-format
 	python3 tests/device-alias-test.py
 	./build/edid-quiesce-test
 	./build/abi-smoke ./build/ax630c.so

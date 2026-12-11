@@ -71,6 +71,8 @@ enum onekvm_video_pixel_format_v1 {
  * ONEKVM_VIDEO_RESOURCE_UNSUPPORTED for settings it cannot produce and then
  * changes nothing; accepted settings take effect when the encoder rebinds. */
 #define ONEKVM_VIDEO_FEATURE_SOURCE_RESET_WHILE_BOUND (1ull << 17)
+/* encoder_encode requires a bound source instead of a raw frame. */
+#define ONEKVM_VIDEO_FEATURE_BOUND_ONLY (1ull << 18)
 
 enum onekvm_video_color_range_v1 {
     ONEKVM_VIDEO_COLOR_RANGE_UNKNOWN = 0,
