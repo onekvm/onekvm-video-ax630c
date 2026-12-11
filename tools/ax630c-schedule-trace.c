@@ -20,6 +20,7 @@ typedef int ioctl_request;
 static int (*next_ioctl)(int, ioctl_request, ...);
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static _Thread_local uint64_t captured_ns, dequeued_ns, reserved_ns, submitted_ns;
+static _Thread_local uint64_t tdp_queued_ns, tdp_time_ns;
 static _Thread_local uint32_t sequence;
 
 static void resolve_ioctl(void)
@@ -50,13 +51,19 @@ int ioctl(int fd, ioctl_request request, ...)
     uint32_t code = (uint32_t)request;
     if (!result && code == VIDIOC_DQBUF) {
         struct v4l2_buffer *buffer = arg;
-        if (buffer->type == V4L2_BUF_TYPE_VIDEO_CAPTURE &&
+        if (buffer->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE && tdp_queued_ns) {
+            tdp_time_ns = after - tdp_queued_ns;
+            tdp_queued_ns = 0;
+        } else if (buffer->type == V4L2_BUF_TYPE_VIDEO_CAPTURE &&
             (buffer->flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC) {
             captured_ns = (uint64_t)buffer->timestamp.tv_sec * 1000000000u +
                           (uint64_t)buffer->timestamp.tv_usec * 1000u;
             dequeued_ns = after;
             sequence = buffer->sequence;
         }
+    } else if (!result && code == VIDIOC_QBUF &&
+               ((struct v4l2_buffer *)arg)->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+        tdp_queued_ns = before;
     } else if (!result && code == HANTRO_IOCH_RESERVE_CMDBUF) {
         reserved_ns = before;
     } else if (!result && code == HANTRO_IOCH_LINK_RUN_CMDBUF) {
@@ -64,13 +71,15 @@ int ioctl(int fd, ioctl_request request, ...)
     } else if (code == HANTRO_IOCH_WAIT_CMDBUF) {
         if (!result && captured_ns && dequeued_ns >= captured_ns &&
             submitted_ns >= dequeued_ns && after >= submitted_ns)
-            fprintf(stderr, "ax-schedule: seq=%u age_us=%llu submit_us=%llu prepare_us=%llu wait_us=%llu complete_us=%llu\n",
+            fprintf(stderr, "ax-schedule: seq=%u age_us=%llu submit_us=%llu prepare_us=%llu wait_us=%llu complete_us=%llu tdp_us=%llu\n",
                 sequence, (unsigned long long)((dequeued_ns - captured_ns) / 1000u),
                 (unsigned long long)((submitted_ns - dequeued_ns) / 1000u),
                 (unsigned long long)((submitted_ns - reserved_ns) / 1000u),
                 (unsigned long long)((after - before) / 1000u),
-                (unsigned long long)((after - captured_ns) / 1000u));
+                (unsigned long long)((after - captured_ns) / 1000u),
+                (unsigned long long)(tdp_time_ns / 1000u));
         captured_ns = dequeued_ns = 0;
+        tdp_queued_ns = tdp_time_ns = 0;
     }
     errno = saved_errno;
     return result;

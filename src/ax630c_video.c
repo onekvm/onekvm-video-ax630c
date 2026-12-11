@@ -197,6 +197,7 @@ struct ax_encoder {
     uint32_t scale_phys;
     int scale_failed;
     struct ax_jenc_header jpeg_header;
+    uint32_t jpeg_input_stride;
 };
 
 static void ax_err(char *error, uint32_t cap, const char *msg)
@@ -1057,13 +1058,49 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .index = index, .flags = O_CLOEXEC,
     };
     struct onekvm_v4l2_transform_frame frame;
-    int rc;
+    int recreated, rc;
+    int full_range = atomic_load(&src->full_range);
 
     if (ioctl(src->cap_fd, VIDIOC_EXPBUF, &exp) < 0)
         return -errno;
+    enc->jpeg_input_stride = 0;
+    if (!enc->scale_failed) {
+        rc = ax_tdp_jpeg_yuyv_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
+                                     exp.fd, stride, src->width, src->height,
+                                     full_range, &recreated);
+        if (recreated)
+            ax_scale_release_import(enc);
+        if (!rc && !enc->scale_phys) {
+            struct dmabuf_import_parameter import = {0};
+            int fd;
+
+            rc = ax_tdp_export_output(&enc->scale_hw, &fd);
+            if (!rc) {
+                import.fd = fd;
+                rc = ioctl(enc->venc_fd, HANTRO_IOCH_IMPORT_DMABUF, &import) < 0 ? -errno : 0;
+                close(fd);
+                if (!rc && (import.bus_addr > UINT32_MAX ||
+                            import.size < (size_t)frame.stride * ((enc->geom.h + 15) & ~15u))) {
+                    ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_DMABUF, &import);
+                    rc = -ERANGE;
+                }
+                if (!rc)
+                    enc->scale_phys = import.bus_addr;
+            }
+        }
+        if (!rc) {
+            enc->jpeg_input_stride = frame.stride;
+            ax_tdp_snapshot_release(&enc->scale_hw);
+            close(exp.fd);
+            return 0;
+        }
+        ax_scale_close(enc);
+        enc->scale_failed = 1;
+        fprintf(stderr, "ax630c: TDP JPEG DMA unavailable: %s\n", strerror(-rc));
+    }
     rc = ax_tdp_jpeg_rgb_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
                                 exp.fd, stride, src->width, src->height,
-                                atomic_load(&src->full_range));
+                                full_range);
     close(exp.fd);
     if (rc)
         return rc;
@@ -1087,6 +1124,8 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     uint16_t id, result;
     size_t len;
     int rc;
+    uint32_t input = !enc->placeholder && enc->jpeg_input_stride ? enc->scale_phys : enc->fb.bus_addr;
+    uint32_t stride = input != enc->fb.bus_addr ? enc->jpeg_input_stride : ax_jenc_stride(enc->geom.w);
 
     if (enc->fb.bus_addr > UINT32_MAX - enc->fb.size)
         return -ERANGE;
@@ -1094,7 +1133,8 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     if (rc)
         return rc;
     memcpy(out, header->bytes, header->size);
-    sync.size = enc->geom.off_out + header->size;
+    sync.offset = input != enc->fb.bus_addr ? enc->geom.off_out : 0;
+    sync.size = enc->geom.off_out + header->size - sync.offset;
     if (ioctl(enc->venc_fd, HANTRO_IOCH_SYNC_FRAMEBUF, &sync) < 0)
         return -errno;
     if (ioctl(enc->venc_fd, HANTRO_IOCH_RESERVE_CMDBUF, &ex) < 0)
@@ -1103,7 +1143,7 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     status = enc->mem.status_hw_addr + STATUS_SLOT_REG_OFF(id, 0);
     regs = (void *)(enc->status + STATUS_SLOT_REG_OFF(id, 0));
     slot = enc->cmd + (size_t)id * (enc->mem.cmd_unit_size / sizeof(*slot));
-    ax_jenc_build_cmd(slot, header, enc->fb.bus_addr, ax_jenc_stride(enc->geom.w),
+    ax_jenc_build_cmd(slot, header, input, stride,
                        enc->fb.bus_addr + enc->geom.off_out, status);
     memset((void *)regs, 0, 512 * sizeof(*regs));
     ex.cmdbuf_size = AX_JENC_WORDS * sizeof(*slot);
