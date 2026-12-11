@@ -2982,6 +2982,9 @@ static const struct onekvm_video_backend_v1 ax_backend = {
     .abi_version = ONEKVM_VIDEO_BACKEND_ABI_V1,
     .driver_id = AX_DRIVER_ID,
     .codec_mask = ONEKVM_VIDEO_CODEC_MASK_AUTO | ONEKVM_VIDEO_CODEC_MASK_H264 |
+#ifndef AXERA_NANOKVM_GO
+                  ONEKVM_VIDEO_CODEC_MASK_MJPEG |
+#endif
                   ONEKVM_VIDEO_CODEC_MASK_H265,
     .features = ONEKVM_VIDEO_FEATURE_SIGNAL_PRESENT |
                 ONEKVM_VIDEO_FEATURE_INTERRUPT_READ |
