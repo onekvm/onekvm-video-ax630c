@@ -13,6 +13,14 @@
 #define AX_JENC_DEV "/dev/es_jenc"
 #define AX_JENC_MODULE 3
 #define AX_JENC_PACKET_LIMIT ((4u << 20) - 1)
+#ifdef AX630C_JENC_OVERFLOW_TEST
+#ifndef AX630C_STANDALONE
+#error "The JENC overflow test requires the standalone diagnostic build"
+#endif
+#define AX_JENC_DMA_LIMIT (2u << 20)
+#else
+#define AX_JENC_DMA_LIMIT AX_JENC_PACKET_LIMIT
+#endif
 #define AX_JENC_IRQ_FRAME_READY 0x004u
 #define AX_JENC_IRQ_BUFFER_FULL 0x020u
 #define AX_JENC_IRQ_FAULTS (0x008u | 0x010u | 0x040u | 0x200u)
@@ -31,7 +39,7 @@ static inline uint32_t ax_jenc_output_capacity(uint32_t width, uint32_t height)
      * 22-bit JPEG length field and the Web multipart receiver. */
     uint32_t bytes = ax_jenc_stride(width) * ((height + 15) & ~15u) + 4096;
 
-    return bytes < AX_JENC_PACKET_LIMIT ? bytes : AX_JENC_PACKET_LIMIT;
+    return bytes < AX_JENC_DMA_LIMIT ? bytes : AX_JENC_DMA_LIMIT;
 }
 
 static uint8_t ax_jenc_sample(int v)

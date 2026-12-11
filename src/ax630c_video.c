@@ -206,6 +206,9 @@ struct ax_encoder {
     uint32_t jpeg_input_stride;
     int jpeg_quality_limit;
     unsigned jpeg_quality_frames;
+#ifdef AX630C_JENC_OVERFLOW_TEST
+    unsigned jpeg_reencodes;
+#endif
 };
 
 static void ax_err(char *error, uint32_t cap, const char *msg)
@@ -1210,8 +1213,13 @@ static int ax_jenc_encode_once(struct ax_encoder *enc, int quality, bool *wait_f
     if (result != CMDBUF_EXE_STATUS_OK || (irq & AX_JENC_IRQ_FAULTS))
         return -EBADMSG;
     if ((irq & AX_JENC_IRQ_BUFFER_FULL) ||
-        ((irq & AX_JENC_IRQ_FRAME_READY) && scan_bytes > capacity - header->size))
+        ((irq & AX_JENC_IRQ_FRAME_READY) && scan_bytes > capacity - header->size)) {
+#ifdef AX630C_JENC_OVERFLOW_TEST
+        fprintf(stderr, "JENC overflow irq=0x%x scan_bytes=%u capacity=%u quality=%d\n",
+                irq, scan_bytes, capacity, quality);
+#endif
         return -EOVERFLOW;
+    }
     if (!(irq & AX_JENC_IRQ_FRAME_READY) || scan_bytes <= 2)
         return -EBADMSG;
     len = (size_t)scan_bytes + header->size;
@@ -1240,6 +1248,9 @@ static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
         rc = ax_jenc_encode_once(enc, quality, wait_failed);
         if (rc != -EOVERFLOW || quality == 1)
             break;
+#ifdef AX630C_JENC_OVERFLOW_TEST
+        enc->jpeg_reencodes++;
+#endif
         quality = quality > 5 ? quality - 5 : 1;
         enc->jpeg_quality_limit = quality;
         enc->jpeg_quality_frames = 0;
@@ -3206,6 +3217,11 @@ int main(int argc, char **argv)
     ec.gop = 30;
     ec.fps = 60;
     ec.quality_factor = 0.5;
+#ifdef AX630C_JENC_OVERFLOW_TEST
+    ec.quality_factor = 1.0;
+    uint64_t first_packet_ns = 0;
+    size_t max_packet = 0;
+#endif
     if (ax_encoder_create(&ec, &encoder, error, sizeof(error)) != 0) {
         fprintf(stderr, "encoder_create: %s\n", error);
         return 1;
@@ -3238,10 +3254,25 @@ int main(int argc, char **argv)
             continue;
         }
         if (pkt.data && pkt.data_size) {
+#ifdef AX630C_JENC_OVERFLOW_TEST
+            if (!got)
+                first_packet_ns = ax_now_ns();
+            if (pkt.data_size > max_packet)
+                max_packet = pkt.data_size;
+#endif
             fwrite(pkt.data, 1, pkt.data_size, out);
             got++;
         }
     }
+#ifdef AX630C_JENC_OVERFLOW_TEST
+    double seconds = (ax_now_ns() - first_packet_ns) / 1000000000.0;
+    const struct ax_encoder *diag = encoder;
+    fprintf(stderr,
+            "JENC overflow test: frames=%d reencodes=%u read_or_bind_errors=%d"
+            " max_packet=%zu quality=%d fps=%.2f\n",
+            got, diag->jpeg_reencodes, spins, max_packet, diag->jpeg_header.quality,
+            got > 1 && seconds > 0 ? (got - 1) / seconds : 0.0);
+#endif
     fclose(out);
     fprintf(stderr, "ax630c: wrote %d frames to %s\n", got, path);
     struct onekvm_video_color_info_v1 color = {.struct_size = sizeof(color)};
