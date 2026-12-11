@@ -46,11 +46,13 @@ static void test_shared_capture(struct ax_source *src)
         src->cap_fd = 123;
         src->streaming = 1;
         src->nbufs = AX_MAX_BUFS;
+        assert(!ax_video_producing(src, ax_now_ms()));
         src->held = 1;
         src->held_index = 0;
         ax_offer_jpeg_frame(src);
         ax_requeue(src);
         assert(src->jpeg_index == 0);
+        assert(ax_video_producing(src, ax_now_ms()));
         src->held = 1;
         src->held_index = 1;
         queued = 0;
@@ -70,6 +72,7 @@ static void test_shared_capture(struct ax_source *src)
         assert(ax_encoder_unbind_source(first, NULL, 0) == 0);
         assert(ax_encoder_unbind_source(last, NULL, 0) == 0);
         assert(!src->streaming && src->cap_fd == -1);
+        assert(!ax_video_producing(src, ax_now_ms()));
     }
     assert(closes == previous_closes + 4);
 }

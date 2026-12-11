@@ -71,6 +71,7 @@
  * placeholder IDR midway can make browsers buffer the next 60+ live frames. */
 #define AX_SIGNAL_LOSS_GRACE_MS 3200u
 #define AX_MODE_POLL_INTERVAL_MS 100u
+#define AX_VIDEO_FRAME_RECENT_MS 100u
 
 static pthread_mutex_t ax_edid_sources_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct ax_source *ax_edid_sources;
@@ -149,6 +150,7 @@ struct ax_source {
     struct ax_encoder *video_encoder, *jpeg_encoder;
     pthread_cond_t jpeg_cv;
     int jpeg_index;
+    uint64_t video_frame_ms;
 };
 
 struct ax_encoder {
@@ -496,11 +498,24 @@ static void ax_drop_jpeg_frame(struct ax_source *src)
 
 static void ax_offer_jpeg_frame(struct ax_source *src)
 {
-    if (!src->held || !src->jpeg_encoder || !src->video_encoder || src->nbufs < 3)
+    if (!src->held || !src->video_encoder)
+        return;
+    src->video_frame_ms = ax_now_ms();
+    if (!src->jpeg_encoder || src->nbufs < 3)
         return;
     ax_drop_jpeg_frame(src);
     src->jpeg_index = src->held_index;
     pthread_cond_signal(&src->jpeg_cv);
+}
+
+/* Core may retain an H.26x binding for display while only JPEG wants packets.
+ * A recent frame, rather than the binding alone, identifies an active producer.
+ * Both encoders access VIN under the same lock when ownership changes.
+ */
+static int ax_video_producing(struct ax_source *src, uint64_t now)
+{
+    return src->video_encoder && (src->jpeg_index >= 0 ||
+         (src->video_frame_ms && now - src->video_frame_ms < AX_VIDEO_FRAME_RECENT_MS));
 }
 
 static void ax_output_size(int32_t resolution, uint32_t input_w, uint32_t input_h,
@@ -778,6 +793,7 @@ static void ax_release_imports(struct ax_source *src);
 static int ax_capture_stop(struct ax_source *src)
 {
     src->jpeg_index = -1;
+    src->video_frame_ms = 0;
     pthread_cond_broadcast(&src->jpeg_cv);
     if (src->jpeg_encoder)
         ax_tdp_close(&src->jpeg_encoder->scale_hw);
@@ -2571,12 +2587,8 @@ static int32_t ax_encoder_bind_source(void *encoder, void *source,
     }
     enc->signal_loss_since_ms = 0;
     pthread_mutex_lock(&src->lock);
-    if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG && src->video_encoder) {
-        if (src->streaming) {
-            w = src->width;
-            h = src->height;
-        }
-        rc = ax_bind_jpeg_geometry(enc, src, w, h, error, error_cap);
+    if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG && src->video_encoder && src->streaming) {
+        rc = ax_bind_jpeg_geometry(enc, src, src->width, src->height, error, error_cap);
         pthread_mutex_unlock(&src->lock);
         return rc;
     }
@@ -2659,7 +2671,11 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
         ax_err(error, error_cap, "encoder is not bound to a video source");
         return -1;
     }
-    if (!enc->have_geom && ax_encoder_bind_source(enc, src, error, error_cap))
+    /* Protocol consumers bind once. Poll HDMI here so a JPEG encoder started
+     * on the placeholder can follow a later lock or geometry change. */
+    if ((!enc->have_geom || (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG &&
+         ax_now_ms() - enc->last_mode_ms >= AX_MODE_POLL_INTERVAL_MS)) &&
+        ax_encoder_bind_source(enc, src, error, error_cap))
         return -1;
     atomic_store(&src->encoded_requested_ms, ax_now_ms());
     if (enc->placeholder) {
@@ -2712,7 +2728,7 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
     if (ax_wait_encode_slot(enc, src, error, error_cap) != 0)
         return -1;
     pthread_mutex_lock(&src->lock);
-    if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG && src->video_encoder) {
+    if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG && ax_video_producing(src, ax_now_ms())) {
         rc = ax_copy_secondary_jpeg(enc, src, error, error_cap);
         pthread_mutex_unlock(&src->lock);
         if (rc)
@@ -2921,6 +2937,7 @@ static int32_t ax_encoder_unbind_source(void *encoder, char *error, uint32_t err
             src->jpeg_encoder = NULL;
         if (src->video_encoder == enc) {
             src->video_encoder = NULL;
+            src->video_frame_ms = 0;
             ax_release_imports(src);
         }
         ax_scale_close(enc);
