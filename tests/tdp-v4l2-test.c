@@ -343,7 +343,7 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
             mp->quantization = V4L2_QUANTIZATION_LIM_RANGE;
         }
     } else {
-        CHECK(request == VIDIOC_S_SELECTION);
+        CHECK(request == VIDIOC_S_SELECTION || request == VIDIOC_STREAMOFF);
     }
     return 0;
 }
