@@ -151,6 +151,7 @@ struct ax_source {
     pthread_cond_t jpeg_cv;
     int jpeg_index;
     uint64_t video_frame_ms;
+    int video_reads_vin;
 };
 
 struct ax_encoder {
@@ -514,7 +515,7 @@ static void ax_offer_jpeg_frame(struct ax_source *src)
  */
 static int ax_video_producing(struct ax_source *src, uint64_t now)
 {
-    return src->video_encoder && (src->jpeg_index >= 0 ||
+    return src->video_encoder && (src->video_reads_vin || src->jpeg_index >= 0 ||
          (src->video_frame_ms && now - src->video_frame_ms < AX_VIDEO_FRAME_RECENT_MS));
 }
 
@@ -792,6 +793,11 @@ static void ax_release_imports(struct ax_source *src);
 
 static int ax_capture_stop(struct ax_source *src)
 {
+    /* A direct VENC job can read the dequeued slot concurrently with TDP.
+     * Drain that job before releasing any VIN imports or restarting the ring.
+     */
+    while (src->video_reads_vin)
+        pthread_cond_wait(&src->jpeg_cv, &src->lock);
     src->jpeg_index = -1;
     src->video_frame_ms = 0;
     pthread_cond_broadcast(&src->jpeg_cv);
@@ -1486,6 +1492,8 @@ static int ax_grab_frame_budget(struct ax_source *src, const uint8_t **data,
         ax_err(error, error_cap, "capture interrupted");
         return -1;
     }
+    if (src->video_reads_vin)
+        return 1; /* The in-flight VENC job still owns src->held. */
     pfd[0].fd = src->cap_fd;
     pfd[0].events = POLLIN;
     pfd[0].revents = 0;
@@ -2866,8 +2874,15 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
         (!src->bytesperline || src->bytesperline == src->width * 2)) {
         uint32_t phys = src->dma_phys[src->held_index];
 
+        /* Keep the dequeued slot pinned, but let the JPEG reader start
+         * its TDP job while VENC is still reading the same pixels. */
+        src->video_reads_vin = 1;
+        pthread_mutex_unlock(&src->lock);
         rc = ax_encode_yuyv(enc, NULL, stride, phys, is_idr, gopn);
+        pthread_mutex_lock(&src->lock);
+        src->video_reads_vin = 0;
         ax_requeue(src);
+        pthread_cond_broadcast(&src->jpeg_cv);
         pthread_mutex_unlock(&src->lock);
         if (rc != 0) {
             ax_err(error, error_cap, "VC8000E encode failed");

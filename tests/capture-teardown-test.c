@@ -77,6 +77,40 @@ static void test_shared_capture(struct ax_source *src)
     assert(closes == previous_closes + 4);
 }
 
+static void *finish_venc_job(void *opaque)
+{
+    struct ax_source *src = opaque;
+
+    pthread_mutex_lock(&src->lock);
+    assert(src->held && src->cap_fd == 123);
+    src->video_reads_vin = 0;
+    ax_requeue(src);
+    pthread_cond_broadcast(&src->jpeg_cv);
+    pthread_mutex_unlock(&src->lock);
+    return NULL;
+}
+
+static void test_capture_waits_for_venc(struct ax_source *src)
+{
+    const uint8_t *data = NULL;
+    uint32_t stride = 0;
+    unsigned previous_closes = closes;
+    pthread_t encoder;
+
+    pthread_mutex_lock(&src->lock);
+    src->cap_fd = 123;
+    src->streaming = 1;
+    src->held = 1;
+    src->held_index = 0;
+    src->video_reads_vin = 1;
+    assert(ax_grab_frame_budget(src, &data, &stride, NULL, 0, 1) == 1);
+    assert(pthread_create(&encoder, NULL, finish_venc_job, src) == 0);
+    assert(ax_capture_stop(src) == 0);
+    assert(!src->video_reads_vin && !src->held && closes == previous_closes + 1);
+    pthread_mutex_unlock(&src->lock);
+    assert(pthread_join(encoder, NULL) == 0);
+}
+
 int main(void)
 {
     struct ax_source src;
@@ -114,6 +148,7 @@ int main(void)
     assert(pins == 0 && !enc.scale_hw.transform && src.cap_fd == -1);
     assert(closes == 2);
     test_shared_capture(&src);
+    test_capture_waits_for_venc(&src);
     puts("capture teardown: drain previews, release all DMA-BUF borrowers (preview, snapshot, encoder scaler) before VIN, failed-open cleanup PASS");
     return 0;
 }
