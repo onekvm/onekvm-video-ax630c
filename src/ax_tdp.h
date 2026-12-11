@@ -23,10 +23,7 @@ int ax_tdp_snapshot_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_fra
 void ax_tdp_snapshot_release(struct ax_tdp *tdp);
 int ax_tdp_jpeg_rgb_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
                              uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
-                             uint32_t sw, uint32_t sh, int full_range);
-int ax_tdp_jpeg_yuyv_acquire(struct ax_tdp *tdp, struct onekvm_v4l2_transform_frame *frame,
-                              uint32_t dw, uint32_t dh, int input_fd, uint32_t stride,
-                              uint32_t sw, uint32_t sh, int full_range, int *recreated);
+                             uint32_t sw, uint32_t sh, int full_range, int *recreated);
 /* Hardware scale-only: packed YUYV in, packed YUYV out, no colour conversion.
  * The output stays owned by the transform until ax_tdp_snapshot_release().
  * *recreated is set when the transform was (re)built, i.e. any earlier export

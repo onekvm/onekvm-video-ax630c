@@ -72,12 +72,14 @@ static void check_header(void)
     assert(jpeg_finish_decompress(&decoder));
     jpeg_destroy_decompress(&decoder);
 
-    ax_jenc_build_cmd(command, &hdr, 0x48000000, w * 2, 0x50000000, 0x44000000);
+    ax_jenc_build_cmd(command, &hdr, 0x48000000, w * 2, 0x50000000, 0x44000000, false);
     assert(command[12] == 0x50000000 + hdr.size);
     assert(command[13] == AX_JENC_OUTPUT - hdr.size);
     assert(command[16] == 0x48000000 && command[24] == (w * 2u << 16));
     assert(command[563] == 0x44000000 && command[574] == JMP_TAIL_WORD);
     assert(!memcmp(command + 4 + 82, hdr.quant, sizeof(hdr.quant)));
+    ax_jenc_build_cmd(command, &hdr, 0x48000000, w * 2, 0x50000000, 0x44000000, true);
+    assert(command[42] == 0 && command[45] == 0xb6947a88);
 
     uint32_t medium = hdr.quant[0];
     assert(ax_jenc_header_prepare(&hdr, w, h, 100) == 0 && hdr.quant[0] == 0x01010101);

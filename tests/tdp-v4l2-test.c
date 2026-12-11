@@ -225,60 +225,9 @@ static void source_rebind(void) {
     for (unsigned i=0;i<34;++i) input_destroy(&inputs[i]);
     puts("DMA-BUF slot eviction and repeated source rebinding PASS (34 buffers, 102 jobs)");
 }
-
-static void run_jpeg_csc(void)
-{
-    const unsigned w = 480, h = 368;
-    struct input in = input_create(w, h, V4L2_PIX_FMT_YUYV);
-    struct onekvm_v4l2_transform_config c = {
-        .width = w, .height = h, .stride = in.stride, .pixel_format = V4L2_PIX_FMT_YUYV,
-        .crop_width = w, .crop_height = h, .output_width = w, .output_height = h,
-        .colorspace = V4L2_COLORSPACE_REC709, .ycbcr_enc = V4L2_YCBCR_ENC_709,
-        .quantization = V4L2_QUANTIZATION_LIM_RANGE,
-        .output_pixel_format = V4L2_PIX_FMT_YUYV, .output_colorspace = V4L2_COLORSPACE_JPEG,
-        .output_ycbcr_enc = V4L2_YCBCR_ENC_601,
-        .output_quantization = V4L2_QUANTIZATION_FULL_RANGE,
-    };
-    struct onekvm_v4l2_transform *t = NULL;
-    struct onekvm_v4l2_transform_frame f;
-    unsigned worst = 0;
-    int fd;
-
-    CHECK(onekvm_v4l2_transform_create("/dev/onekvm-vproc", &c, &t) == 0);
-    CHECK(onekvm_v4l2_transform_submit(t, in.dma, 0) == 0);
-    CHECK(onekvm_v4l2_transform_receive(t, &f, 250) == 0);
-    CHECK(onekvm_v4l2_transform_export_output(t, &fd) == 0);
-    close(fd);
-    for (unsigned b = 0; b < 8; ++b) {
-        unsigned x = ((2 * b + 1) * w / 16) & ~1u;
-        const uint8_t *p = f.data + (size_t)(h / 2) * f.stride + x * 2;
-        int y = bars[b][0] - 16, u = bars[b][1] - 128, v = bars[b][2] - 128;
-        int want[] = {
-            clip((298 * y + 30 * u + 57 * v + 128) >> 8),
-            clip(128 + ((288 * u - 32 * v + 128) >> 8)),
-            clip(128 + ((287 * v - 21 * u + 128) >> 8)),
-        };
-        printf("bar=%u got=%u,%u,%u want=%d,%d,%d\n",
-               b, p[0], p[1], p[3], want[0], want[1], want[2]);
-        const unsigned positions[] = {0, 1, 3};
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned delta = abs(p[positions[i]] - want[i]);
-            if (delta > worst)
-                worst = delta;
-        }
-    }
-    CHECK(worst <= 4);
-    onekvm_v4l2_transform_destroy(t);
-    input_destroy(&in);
-}
-
 int main(int argc,char **argv) {
     unsigned jobs=argc>1?strtoul(argv[1],NULL,10):10;
     CHECK(jobs && jobs<=1000);
-    if (argc > 2 && !strcmp(argv[2], "jpeg-csc")) {
-        run_jpeg_csc();
-        return 0;
-    }
     if (argc>2 && !strcmp(argv[2],"yuyv")) {
         run_yuyv_out(480,368,320,240,jobs);
         run_yuyv_out(1920,1080,1280,720,jobs);

@@ -234,7 +234,7 @@ done:
 
 static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header,
                              uint32_t input, uint32_t stride, uint32_t output,
-                             uint64_t status)
+                             uint64_t status, bool rgb565)
 {
     uint32_t *sw = cmd + 4;
     unsigned i = 516;
@@ -253,10 +253,11 @@ static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header
     sw[9] = AX_JENC_OUTPUT - header->size;
     sw[12] = input;
     sw[20] = stride << 16;
-    sw[38] = 2u << 28;         /* packed YUYV */
+    sw[38] = rgb565 ? 0 : 2u << 28;  /* RGB565 or packed YUYV */
     sw[39] = 0x4c85962b;
     sw[40] = 0x1d509090;
-    sw[41] = 0xb6940000;
+    /* The RGB565 components end at bits 15, 10 and 4. */
+    sw[41] = 0xb6940000 | (rgb565 ? (15u << 11 | 10u << 6 | 4u << 1) : 0);
     sw[81] = 0x10000000;       /* standard JPEG Huffman tables */
     memcpy(&sw[82], header->quant, sizeof(header->quant));
     sw[193] = 0x10;
