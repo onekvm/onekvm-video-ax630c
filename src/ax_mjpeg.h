@@ -234,7 +234,7 @@ done:
 
 static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header,
                              uint32_t input, uint32_t stride, uint32_t output,
-                             uint64_t status, bool rgb565)
+                             uint64_t status)
 {
     uint32_t *sw = cmd + 4;
     unsigned i = 516;
@@ -245,7 +245,7 @@ static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header
     cmd[0] = RREG_HDR(1, 0x68);
     cmd[4] = WREG_BURST(511, SWREG_ADDR(1));
     sw[1] = 0x9fd;             /* IRQ sources */
-    sw[2] = rgb565 ? 0x1f0 : 0xf0;  /* stream/input endian */
+    sw[2] = 0xf0;              /* stream/input endian */
     sw[3] = 0xff000000;        /* AXI read/write IDs */
     sw[4] = 0x80000000;
     sw[5] = (aligned_w / 8) << 20 | (aligned_h / 8) << 8;
@@ -253,11 +253,10 @@ static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header
     sw[9] = AX_JENC_OUTPUT - header->size;
     sw[12] = input;
     sw[20] = stride << 16;
-    sw[38] = (rgb565 ? 4u : 2u) << 28;  /* RGB565 or packed YUYV */
+    sw[38] = 2u << 28;         /* packed YUYV */
     sw[39] = 0x4c85962b;
     sw[40] = 0x1d509090;
-    /* The RGB565 components end at bits 15, 10 and 4. */
-    sw[41] = 0xb6940000 | (rgb565 ? (15u << 11 | 10u << 6 | 4u << 1) : 0);
+    sw[41] = 0xb6940000;
     sw[81] = 0x10000000;       /* standard JPEG Huffman tables */
     memcpy(&sw[82], header->quant, sizeof(header->quant));
     sw[193] = 0x10;

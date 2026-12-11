@@ -1049,10 +1049,10 @@ static int ax_encoder_alloc_framebuf(struct ax_encoder *enc, uint32_t width,
     return 0;
 }
 
-/* Hold VIN until TDP has produced full-range RGB565. JENC imports that
- * output directly and applies its RGB-to-JPEG matrix. */
-static int ax_jenc_prepare_capture(struct ax_encoder *enc, struct ax_source *src,
-                                   unsigned index, uint32_t stride)
+/* Convert through a reusable, cacheable TDP output. Hold VIN until TDP has
+ * finished reading the frame, then use the independent JPEG input pool. */
+static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
+                                unsigned index, uint32_t stride)
 {
     struct v4l2_exportbuffer exp = {
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .index = index, .flags = O_CLOEXEC,
@@ -1064,16 +1064,13 @@ static int ax_jenc_prepare_capture(struct ax_encoder *enc, struct ax_source *src
     if (ioctl(src->cap_fd, VIDIOC_EXPBUF, &exp) < 0)
         return -errno;
     enc->jpeg_input_stride = 0;
-    rc = ax_tdp_jpeg_rgb_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
-                                 exp.fd, stride, src->width, src->height,
-                                 full_range, &recreated);
-    close(exp.fd);
-    if (recreated)
-        ax_scale_release_import(enc);
-    if (rc)
-        return rc;
     if (!enc->scale_failed) {
-        if (!enc->scale_phys) {
+        rc = ax_tdp_jpeg_yuyv_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
+                                     exp.fd, stride, src->width, src->height,
+                                     full_range, &recreated);
+        if (recreated)
+            ax_scale_release_import(enc);
+        if (!rc && !enc->scale_phys) {
             struct dmabuf_import_parameter import = {0};
             int fd;
 
@@ -1083,7 +1080,6 @@ static int ax_jenc_prepare_capture(struct ax_encoder *enc, struct ax_source *src
                 rc = ioctl(enc->venc_fd, HANTRO_IOCH_IMPORT_DMABUF, &import) < 0 ? -errno : 0;
                 close(fd);
                 if (!rc && (import.bus_addr > UINT32_MAX ||
-                            frame.stride < ax_jenc_stride(enc->geom.w) ||
                             import.size < (size_t)frame.stride * ((enc->geom.h + 15) & ~15u))) {
                     ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_DMABUF, &import);
                     rc = -ERANGE;
@@ -1095,11 +1091,19 @@ static int ax_jenc_prepare_capture(struct ax_encoder *enc, struct ax_source *src
         if (!rc) {
             enc->jpeg_input_stride = frame.stride;
             ax_tdp_snapshot_release(&enc->scale_hw);
+            close(exp.fd);
             return 0;
         }
+        ax_scale_close(enc);
         enc->scale_failed = 1;
         fprintf(stderr, "ax630c: TDP JPEG DMA unavailable: %s\n", strerror(-rc));
     }
+    rc = ax_tdp_jpeg_rgb_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
+                                exp.fd, stride, src->width, src->height,
+                                full_range);
+    close(exp.fd);
+    if (rc)
+        return rc;
     ax_jenc_rgb565(enc->fb_map, frame.data, enc->geom.w, enc->geom.h,
                    frame.stride, ax_jenc_stride(enc->geom.w));
     ax_tdp_snapshot_release(&enc->scale_hw);
@@ -1140,8 +1144,7 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     regs = (void *)(enc->status + STATUS_SLOT_REG_OFF(id, 0));
     slot = enc->cmd + (size_t)id * (enc->mem.cmd_unit_size / sizeof(*slot));
     ax_jenc_build_cmd(slot, header, input, stride,
-                       enc->fb.bus_addr + enc->geom.off_out, status,
-                       input != enc->fb.bus_addr);
+                       enc->fb.bus_addr + enc->geom.off_out, status);
     memset((void *)regs, 0, 512 * sizeof(*regs));
     ex.cmdbuf_size = AX_JENC_WORDS * sizeof(*slot);
     start = ax_now_ns();
@@ -2627,7 +2630,7 @@ static int ax_copy_secondary_jpeg(struct ax_encoder *enc, struct ax_source *src,
     if (!rc) {
         uint32_t stride = src->bytesperline ? src->bytesperline : src->width * 2;
 
-        rc = ax_jenc_prepare_capture(enc, src, (unsigned)src->jpeg_index, stride);
+        rc = ax_jenc_copy_capture(enc, src, (unsigned)src->jpeg_index, stride);
         if (rc)
             ax_err(error, cap, "TDP JPEG input failed");
     }
@@ -2787,7 +2790,7 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
     ax_pacer_advance(&enc->pacer, ax_now_ns());
     ax_schedule_display(src, stride);
     if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG) {
-        rc = ax_jenc_prepare_capture(enc, src, src->held_index, stride);
+        rc = ax_jenc_copy_capture(enc, src, src->held_index, stride);
         ax_requeue(src);
         pthread_mutex_unlock(&src->lock);
         if (rc) {

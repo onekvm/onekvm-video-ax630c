@@ -115,17 +115,7 @@ int main(int argc, char **argv)
             yuyv[p + 3] = y < h / 2 ? 128 : 190;
         }
     }
-    if (!strcmp(argv[8], "rgb-bars")) {
-        const uint16_t bars[] = {0, 0xffff, 0x8410, 0xf800, 0x07e0, 0x001f, 0x07ff, 0xf81f};
-        uint16_t *rgb = (void *)yuyv;
-
-        for (y = 0; y < ((h + 15) & ~15u); ++y)
-            for (x = 0; x < w; ++x)
-                rgb[y * w + x] = bars[x * 8 / w];
-        command[6] = 0x1f0;
-        command[42] = 0x40000000;
-        command[45] = 0xb6947a88;
-    } else if (!strcmp(argv[8], "noise")) {
+    if (!strcmp(argv[8], "noise")) {
         uint32_t random = 2;
 
         for (i = 0; i < in.size; ++i) {
