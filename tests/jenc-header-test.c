@@ -79,7 +79,7 @@ static void check_header(void)
     assert(command[563] == 0x44000000 && command[574] == JMP_TAIL_WORD);
     assert(!memcmp(command + 4 + 82, hdr.quant, sizeof(hdr.quant)));
     ax_jenc_build_cmd(command, &hdr, 0x48000000, w * 2, 0x50000000, 0x44000000, true);
-    assert(command[42] == 0 && command[45] == 0xb6947a88);
+    assert(command[6] == 0x1f0 && command[42] == 0x40000000 && command[45] == 0xb6947a88);
 
     uint32_t medium = hdr.quant[0];
     assert(ax_jenc_header_prepare(&hdr, w, h, 100) == 0 && hdr.quant[0] == 0x01010101);

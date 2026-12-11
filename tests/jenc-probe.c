@@ -122,7 +122,8 @@ int main(int argc, char **argv)
         for (y = 0; y < ((h + 15) & ~15u); ++y)
             for (x = 0; x < w; ++x)
                 rgb[y * w + x] = bars[x * 8 / w];
-        command[42] = 0;
+        command[6] = 0x1f0;
+        command[42] = 0x40000000;
         command[45] = 0xb6947a88;
     } else if (!strcmp(argv[8], "noise")) {
         uint32_t random = 2;
