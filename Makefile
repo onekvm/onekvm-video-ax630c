@@ -19,6 +19,17 @@ host: build/edid-quiesce-test build/ax630c.so build/abi-smoke build/no-signal-te
 build:
 	mkdir -p build
 
+build/ax630c.so build/edid-quiesce-test build/display-capture-test build/snapshot-test \
+build/pacing-capture-test build/encoder-buffer-test build/input-format-test \
+build/capture-teardown-test: src/ax_mjpeg.h
+
+build/jenc-header-test: tests/jenc-header-test.c src/ax_mjpeg.h third_party/vcenc-ewl/vcmd_abi.h | build
+	$(CC) $(CFLAGS) -o $@ $< $(JPEG_LIBS)
+
+.PHONY: test-jenc
+test-jenc: build/jenc-header-test
+	./build/jenc-header-test
+
 build/ax630c-schedule-trace.so: tools/ax630c-schedule-trace.c third_party/vcenc-ewl/vcmd_abi.h | build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< -ldl
 

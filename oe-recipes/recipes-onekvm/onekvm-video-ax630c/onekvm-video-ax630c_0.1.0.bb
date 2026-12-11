@@ -33,6 +33,10 @@ python __anonymous() {
 }
 do_compile() {
     install -d ${B}/include/linux
+    if [ "${AXERA_BACKEND}" = ax630c ]; then
+        ${CC} ${CFLAGS} ${LDFLAGS} -I${S}/third_party/vcenc-ewl \
+            -o ${B}/ax630c-jenc-probe ${S}/tests/jenc-probe.c
+    fi
     install -m 0644 ${AXERA_EIP130_UAPI} ${B}/include/linux/axera_eip130.h
     ${CC} ${CFLAGS} ${AXERA_BOARD_CFLAGS} ${LDFLAGS} -fPIC -fvisibility=hidden -shared -pthread \
         $(pkg-config --cflags gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0) \
@@ -78,6 +82,9 @@ do_install() {
     install -m 0755 ${B}/ax630c-once ${D}${libexecdir}/onekvm/ax630c-once
     install -m 0755 ${B}/ax630c-eip130-ioctl-test ${D}${libexecdir}/onekvm/ax630c-eip130-ioctl-test
     install -m 0755 ${B}/ax630c-tdp-test ${D}${libexecdir}/onekvm/ax630c-tdp-test
+    if [ "${AXERA_BACKEND}" = ax630c ]; then
+        install -m 0755 ${B}/ax630c-jenc-probe ${D}${libexecdir}/onekvm/ax630c-jenc-probe
+    fi
     install -m 0755 ${B}/ax630c-snapshot-conversion-test ${D}${libexecdir}/onekvm/ax630c-snapshot-conversion-test
     install -m 0755 ${B}/ax630c-vdec-test ${D}${libexecdir}/onekvm/ax630c-vdec-test
     install -m 0755 ${B}/ax630c-schedule-trace.so ${D}${libexecdir}/onekvm/ax630c-schedule-trace.so
@@ -89,6 +96,7 @@ FILES:${PN} = "${systemd_system_unitdir}/onekvm.service.d/20-ax630c-software-srt
 PACKAGES =+ "${PN}-diag"
 FILES:${PN}-diag = "${libexecdir}/onekvm/ax630c-once ${libexecdir}/onekvm/ax630c-eip130-ioctl-test ${libexecdir}/onekvm/ax630c-tdp-test ${libexecdir}/onekvm/ax630c-vdec-test ${libexecdir}/onekvm/ax630c-snapshot-conversion-test ${libexecdir}/onekvm/ax630c-schedule-trace.so"
 INSANE_SKIP:${PN} += "dev-so"
+FILES:${PN}-diag:append:onekvm-nanokvm-pro = " ${libexecdir}/onekvm/ax630c-jenc-probe"
 RPROVIDES:${PN} += "onekvm-video-backend"
 AXERA_BRIDGE_MODULE = "kernel-module-lt6911"
 AXERA_BRIDGE_MODULE:onekvm-nanokvm-go = "kernel-module-lt7911-manage"
