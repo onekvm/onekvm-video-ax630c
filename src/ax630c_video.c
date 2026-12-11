@@ -1076,6 +1076,7 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
 static int ax_jenc_encode(struct ax_encoder *enc)
 {
     struct exchange_parameter ex = { .module_type = AX_JENC_MODULE };
+    struct framebuf_sync_parameter sync = { .bus_addr = enc->fb.bus_addr };
     struct ax_jenc_header *header = &enc->jpeg_header;
     uint8_t *out = enc->fb_map + enc->geom.off_out;
     int quality = 1 + (int)(enc->rate.quality * 99 + 0.5);
@@ -1092,6 +1093,10 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     rc = ax_jenc_header_prepare(header, enc->geom.w, enc->geom.h, quality);
     if (rc)
         return rc;
+    memcpy(out, header->bytes, header->size);
+    sync.size = enc->geom.off_out + header->size;
+    if (ioctl(enc->venc_fd, HANTRO_IOCH_SYNC_FRAMEBUF, &sync) < 0)
+        return -errno;
     if (ioctl(enc->venc_fd, HANTRO_IOCH_RESERVE_CMDBUF, &ex) < 0)
         return -errno;
     id = ex.cmdbuf_id;
@@ -1100,7 +1105,6 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     slot = enc->cmd + (size_t)id * (enc->mem.cmd_unit_size / sizeof(*slot));
     ax_jenc_build_cmd(slot, header, enc->fb.bus_addr, ax_jenc_stride(enc->geom.w),
                        enc->fb.bus_addr + enc->geom.off_out, status);
-    memcpy(out, header->bytes, header->size);
     memset((void *)regs, 0, 512 * sizeof(*regs));
     ex.cmdbuf_size = AX_JENC_WORDS * sizeof(*slot);
     start = ax_now_ns();
@@ -1118,8 +1122,14 @@ static int ax_jenc_encode(struct ax_encoder *enc)
     const uint32_t irq = regs[1];
     ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_CMDBUF, &id);
     if (result != CMDBUF_EXE_STATUS_OK || !(irq & 4) ||
-        len <= header->size + 2 || len > AX_JENC_OUTPUT ||
-        out[len - 2] != 0xff || out[len - 1] != 0xd9)
+        len <= header->size + 2 || len > AX_JENC_OUTPUT)
+        return -EBADMSG;
+    sync.offset = enc->geom.off_out;
+    sync.size = len;
+    sync.for_cpu = 1;
+    if (ioctl(enc->venc_fd, HANTRO_IOCH_SYNC_FRAMEBUF, &sync) < 0)
+        return -errno;
+    if (out[len - 2] != 0xff || out[len - 1] != 0xd9)
         return -EBADMSG;
     enc->publish = out;
     enc->packet_len = len;
@@ -2066,6 +2076,11 @@ static int ax_encoder_open(struct ax_encoder *enc, char *error, uint32_t error_c
     if (jpeg && (cfg.vcmd_core_num != 1 || cfg.submodule_main_addr != SUBMODULE_MAIN_ADDR ||
                  cfg.vcmd_hw_version_id != 0x43421500)) {
         ax_err(error, error_cap, "incompatible JENC command engine");
+        ax_encoder_close(enc);
+        return -1;
+    }
+    if (jpeg && ioctl(enc->venc_fd, HANTRO_IOCH_CACHE_FRAMEBUF) < 0) {
+        ax_err_errno(error, error_cap, "CACHE_FRAMEBUF");
         ax_encoder_close(enc);
         return -1;
     }

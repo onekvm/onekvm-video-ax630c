@@ -5,7 +5,7 @@
 #include "../src/ax630c_video.c"
 
 static struct ax_source *current;
-static unsigned pins, closes;
+static unsigned pins, closes, queued;
 
 void __wrap_onekvm_v4l2_transform_destroy(struct onekvm_v4l2_transform *transform)
 {
@@ -19,7 +19,10 @@ void __wrap_onekvm_v4l2_transform_destroy(struct onekvm_v4l2_transform *transfor
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
     assert(fd == 123 && pins == 0);
-    assert(request == VIDIOC_STREAMOFF || request == VIDIOC_REQBUFS);
+    assert(request == VIDIOC_STREAMOFF || request == VIDIOC_REQBUFS ||
+           request == VIDIOC_QBUF);
+    if (request == VIDIOC_QBUF)
+        queued++;
     return 0;
 }
 
@@ -28,6 +31,47 @@ int __wrap_close(int fd)
     assert(fd == 123 && pins == 0);
     closes++;
     return 0;
+}
+
+static void test_shared_capture(struct ax_source *src)
+{
+    struct ax_encoder video = { .venc_fd = -1, .codec = ONEKVM_VIDEO_CODEC_H265 };
+    struct ax_encoder jpeg = { .venc_fd = -1, .codec = ONEKVM_VIDEO_CODEC_MJPEG };
+    unsigned previous_closes = closes;
+
+    for (unsigned round = 0; round < 4; round++) {
+        src->video_encoder = &video;
+        src->jpeg_encoder = &jpeg;
+        video.bound = jpeg.bound = src;
+        src->cap_fd = 123;
+        src->streaming = 1;
+        src->nbufs = AX_MAX_BUFS;
+        src->held = 1;
+        src->held_index = 0;
+        ax_offer_jpeg_frame(src);
+        ax_requeue(src);
+        assert(src->jpeg_index == 0);
+        src->held = 1;
+        src->held_index = 1;
+        queued = 0;
+        ax_offer_jpeg_frame(src);
+        ax_requeue(src);
+        assert(queued == 1 && src->jpeg_index == 1);
+        ax_source_interrupt(src);
+        pthread_mutex_lock(&src->lock);
+        assert(ax_copy_secondary_jpeg(&jpeg, src, NULL, 0) < 0);
+        pthread_mutex_unlock(&src->lock);
+        atomic_store(&src->interrupted, 0);
+
+        struct ax_encoder *first = round % 2 ? &jpeg : &video;
+        struct ax_encoder *last = round % 2 ? &video : &jpeg;
+        assert(ax_encoder_unbind_source(first, NULL, 0) == 0);
+        assert(src->streaming && src->cap_fd == 123 && queued == 2);
+        assert(ax_encoder_unbind_source(first, NULL, 0) == 0);
+        assert(ax_encoder_unbind_source(last, NULL, 0) == 0);
+        assert(!src->streaming && src->cap_fd == -1);
+    }
+    assert(closes == previous_closes + 4);
 }
 
 int main(void)
@@ -66,6 +110,7 @@ int main(void)
     assert(ax_encoder_capture_start(&enc, &src, 2560, 1440, NULL, 0) != 0);
     assert(pins == 0 && !enc.scale_hw.transform && src.cap_fd == -1);
     assert(closes == 2);
+    test_shared_capture(&src);
     puts("capture teardown: drain previews, release all DMA-BUF borrowers (preview, snapshot, encoder scaler) before VIN, failed-open cleanup PASS");
     return 0;
 }
