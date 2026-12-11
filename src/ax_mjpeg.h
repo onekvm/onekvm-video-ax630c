@@ -260,7 +260,7 @@ static void ax_jenc_build_cmd(uint32_t *cmd, const struct ax_jenc_header *header
     sw[81] = 0x10000000;       /* standard JPEG Huffman tables */
     memcpy(&sw[82], header->quant, sizeof(header->quant));
     sw[193] = 0x10;
-    sw[210] = w << 11;
+    sw[210] = stride << 11;   /* packed input row length in bytes */
     sw[246] = 0x1000;
     sw[261] = 0x0400;
     sw[272] = UINT32_MAX;

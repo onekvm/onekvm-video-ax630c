@@ -1080,6 +1080,7 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
                 rc = ioctl(enc->venc_fd, HANTRO_IOCH_IMPORT_DMABUF, &import) < 0 ? -errno : 0;
                 close(fd);
                 if (!rc && (import.bus_addr > UINT32_MAX ||
+                            frame.stride < ax_jenc_stride(enc->geom.w) ||
                             import.size < (size_t)frame.stride * ((enc->geom.h + 15) & ~15u))) {
                     ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_DMABUF, &import);
                     rc = -ERANGE;
