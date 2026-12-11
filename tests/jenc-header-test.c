@@ -106,9 +106,29 @@ static void check_colour(void)
     assert(out[4] == 77 && out[5] == 85 && out[6] == 77 && out[7] == 255);
 }
 
+static void check_padded_geometry(void)
+{
+    struct ax_jenc_header header = {0};
+    uint32_t command[AX_JENC_WORDS];
+    const uint32_t stride = ax_jenc_stride(1366);
+
+    assert(ax_jenc_stride(1280) == 2560);
+    assert(ax_jenc_stride(1920) == 3840);
+    assert(stride == 2752);
+    assert(ax_jenc_header_prepare(&header, 1366, 769, 50) == 0);
+    ax_jenc_build_cmd(command, &header, 0x48000000, stride, 0x50000000, 0x44000000);
+
+    uint32_t *registers = command + 4;
+    assert(registers[5] == (172u << 20 | 98u << 8));
+    assert(registers[20] == 2752u << 16);
+    assert(registers[210] == 2752u << 11);
+    assert(registers[9] + header.size == AX_JENC_OUTPUT);
+}
+
 int main(void)
 {
     check_header();
     check_colour();
+    check_padded_geometry();
     puts("JENC header, complete JPEG decoding, quantization and colour range PASS");
 }

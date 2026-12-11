@@ -152,6 +152,7 @@ struct ax_source {
     int jpeg_index;
     uint64_t video_frame_ms;
     int video_reads_vin;
+    int jpeg_reads_scale;
 };
 
 struct ax_encoder {
@@ -199,6 +200,8 @@ struct ax_encoder {
     struct ax_tdp scale_hw;
     uint32_t scale_phys;
     int scale_failed;
+    uint32_t scale_retry_delay_ms;
+    uint64_t scale_retry_at_ms;
     struct ax_jenc_header jpeg_header;
     uint32_t jpeg_input_stride;
 };
@@ -790,19 +793,20 @@ static int32_t ax_source_display(void *source,
 }
 
 static void ax_release_imports(struct ax_source *src);
+static void ax_scale_close(struct ax_encoder *enc);
 
 static int ax_capture_stop(struct ax_source *src)
 {
     /* A direct VENC job can read the dequeued slot concurrently with TDP.
      * Drain that job before releasing any VIN imports or restarting the ring.
      */
-    while (src->video_reads_vin)
+    while (src->video_reads_vin || src->jpeg_reads_scale)
         pthread_cond_wait(&src->jpeg_cv, &src->lock);
     src->jpeg_index = -1;
     src->video_frame_ms = 0;
     pthread_cond_broadcast(&src->jpeg_cv);
     if (src->jpeg_encoder)
-        ax_tdp_close(&src->jpeg_encoder->scale_hw);
+        ax_scale_close(src->jpeg_encoder);
     ax_collect_display_job(src, 1, 0);
     atomic_store(&src->confirmed_mode, 0);
     src->timing_frames = 0;
@@ -990,6 +994,7 @@ static void ax_scale_release_import(struct ax_encoder *enc)
         ioctl(enc->venc_fd, HANTRO_IOCH_RELEASE_DMABUF, &rel);
     }
     enc->scale_phys = 0;
+    enc->jpeg_input_stride = 0;
 }
 
 /* The scaler is the third VIN borrower besides preview and snapshot. Each
@@ -1011,25 +1016,27 @@ static int ax_encoder_capture_start(struct ax_encoder *enc, struct ax_source *sr
     return ax_capture_start(src, width, height, error, error_cap);
 }
 
+static void ax_encoder_unmap_framebuf(struct ax_encoder *enc)
+{
+    if (enc->fb_map && enc->fb_map != MAP_FAILED)
+        munmap(enc->fb_map, enc->fb.size ? enc->fb.size : enc->geom.span);
+    enc->fb_map = NULL;
+}
+
 static void ax_encoder_release_framebuf(struct ax_encoder *enc)
 {
     ax_scale_close(enc);
     enc->scale_failed = 0; /* retry hardware scaling after a rebind */
+    enc->scale_retry_delay_ms = 0;
+    enc->scale_retry_at_ms = 0;
     atomic_store(&enc->color_info, 0);
-    if (enc->fb_map && enc->fb_map != MAP_FAILED)
-        munmap(enc->fb_map, enc->fb.size ? enc->fb.size : enc->geom.span);
-    enc->fb_map = NULL;
+    ax_encoder_unmap_framebuf(enc);
     if (enc->venc_fd >= 0 && enc->fb.bus_addr) {
         ioctl(enc->venc_fd, HANTRO_IOCH_FREE_FRAMEBUF, &enc->fb);
         enc->fb.bus_addr = 0;
         enc->fb.size = 0;
     }
     enc->have_geom = 0;
-}
-
-static uint32_t ax_jenc_stride(uint32_t width)
-{
-    return ((width + 15) & ~15u) * 2;
 }
 
 static int ax_encoder_alloc_framebuf(struct ax_encoder *enc, uint32_t width,
@@ -1039,7 +1046,8 @@ static int ax_encoder_alloc_framebuf(struct ax_encoder *enc, uint32_t width,
 
     ax_encoder_release_framebuf(enc);
     if (enc->codec == ONEKVM_VIDEO_CODEC_MJPEG) {
-        if (width < 32 || height < 32 || width > 4096 || height > 2160 || (width & 1)) {
+        if (width < 32 || height < 32 || width > AX_JENC_MAX_W ||
+            height > AX_JENC_MAX_H || (width & 1)) {
             ax_err(error, error_cap, "JENC geometry unsupported");
             return -1;
         }
@@ -1082,11 +1090,12 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
     struct onekvm_v4l2_transform_frame frame;
     int recreated, rc;
     int full_range = atomic_load(&src->full_range);
+    uint64_t now = ax_now_ms();
 
     if (ioctl(src->cap_fd, VIDIOC_EXPBUF, &exp) < 0)
         return -errno;
     enc->jpeg_input_stride = 0;
-    if (!enc->scale_failed) {
+    if (now >= enc->scale_retry_at_ms) {
         rc = ax_tdp_jpeg_yuyv_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
                                      exp.fd, stride, src->width, src->height,
                                      full_range, &recreated);
@@ -1113,13 +1122,21 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
         }
         if (!rc) {
             enc->jpeg_input_stride = frame.stride;
+            enc->scale_retry_delay_ms = 0;
+            enc->scale_retry_at_ms = 0;
+            src->jpeg_reads_scale = 1;
             ax_tdp_snapshot_release(&enc->scale_hw);
             close(exp.fd);
             return 0;
         }
         ax_scale_close(enc);
-        enc->scale_failed = 1;
-        fprintf(stderr, "ax630c: TDP JPEG DMA unavailable: %s\n", strerror(-rc));
+        if (!enc->scale_retry_delay_ms)
+            enc->scale_retry_delay_ms = 250;
+        else if (enc->scale_retry_delay_ms < 4000)
+            enc->scale_retry_delay_ms *= 2;
+        enc->scale_retry_at_ms = ax_now_ms() + enc->scale_retry_delay_ms;
+        fprintf(stderr, "ax630c: TDP JPEG DMA unavailable, retry in %u ms: %s\n",
+                enc->scale_retry_delay_ms, strerror(-rc));
     }
     rc = ax_tdp_jpeg_rgb_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
                                 exp.fd, stride, src->width, src->height,
@@ -1133,7 +1150,7 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
     return 0;
 }
 
-static int ax_jenc_encode(struct ax_encoder *enc)
+static int ax_jenc_encode(struct ax_encoder *enc, bool *wait_failed)
 {
     struct exchange_parameter ex = { .module_type = AX_JENC_MODULE };
     struct framebuf_sync_parameter sync = { .bus_addr = enc->fb.bus_addr };
@@ -1177,8 +1194,10 @@ static int ax_jenc_encode(struct ax_encoder *enc)
         return rc;
     }
     result = id;
-    if (ioctl(enc->venc_fd, HANTRO_IOCH_WAIT_CMDBUF, &result) < 0)
-        return -errno; /* Close the JENC file to drain before releasing DMA. */
+    if (ioctl(enc->venc_fd, HANTRO_IOCH_WAIT_CMDBUF, &result) < 0) {
+        *wait_failed = true;
+        return -errno;
+    }
     enc->packet_pts = ax_now_ns();
     enc->encode_ns = enc->packet_pts - start;
     len = (size_t)regs[9] + header->size;
@@ -1343,6 +1362,24 @@ static void ax_output_size(int32_t resolution, uint32_t input_w, uint32_t input_
     } else {
         *width = input_w;
         *height = input_h;
+    }
+}
+
+static void ax_encoder_output_size(struct ax_encoder *enc, int32_t resolution,
+                                   uint32_t input_w, uint32_t input_h,
+                                   uint32_t *width, uint32_t *height)
+{
+    ax_output_size(resolution, input_w, input_h, width, height);
+    if (enc->codec != ONEKVM_VIDEO_CODEC_MJPEG)
+        return;
+    if ((uint64_t)*width * AX_JENC_MAX_H > (uint64_t)*height * AX_JENC_MAX_W) {
+        if (*width > AX_JENC_MAX_W) {
+            *height = (uint32_t)((uint64_t)*height * AX_JENC_MAX_W / *width);
+            *width = AX_JENC_MAX_W;
+        }
+    } else if (*height > AX_JENC_MAX_H) {
+        *width = (uint32_t)((uint64_t)*width * AX_JENC_MAX_H / *height) & ~1u;
+        *height = AX_JENC_MAX_H;
     }
 }
 
@@ -2103,7 +2140,14 @@ static int32_t ax_source_latency(void *source, struct onekvm_video_latency_v1 *l
 
 static void ax_encoder_close(struct ax_encoder *enc)
 {
-    ax_encoder_release_framebuf(enc);
+    bool jpeg = enc->codec == ONEKVM_VIDEO_CODEC_MJPEG;
+
+    /* JENC release drains pending DMA before it frees file-owned imports
+     * and buffers. Unmap userspace first, but leave those objects to release. */
+    if (jpeg)
+        ax_encoder_unmap_framebuf(enc);
+    else
+        ax_encoder_release_framebuf(enc);
     if (enc->cmd && enc->cmd != MAP_FAILED)
         munmap(enc->cmd, enc->mem.cmd_total_size);
     if (enc->status && enc->status != MAP_FAILED)
@@ -2113,6 +2157,11 @@ static void ax_encoder_close(struct ax_encoder *enc)
     if (enc->venc_fd >= 0)
         close(enc->venc_fd);
     enc->venc_fd = -1;
+    if (jpeg) {
+        ax_encoder_release_framebuf(enc);
+        enc->fb.bus_addr = 0;
+        enc->fb.size = 0;
+    }
     enc->packet_len = 0;
     enc->publish = NULL;
 }
@@ -2321,7 +2370,7 @@ static int ax_enter_placeholder(struct ax_encoder *enc, struct ax_source *src,
     int refresh;
 
     pthread_mutex_lock(&src->lock);
-    ax_output_size(src->output_resolution,
+    ax_encoder_output_size(enc, src->output_resolution,
                    enc->have_geom ? enc->geom.w : AX_PLACEHOLDER_W,
                    enc->have_geom ? enc->geom.h : AX_PLACEHOLDER_H,
                    &width, &height);
@@ -2501,7 +2550,7 @@ static int ax_bind_capture_locked(struct ax_encoder *enc, struct ax_source *src,
         ax_encoder_capture_start(enc, src, w, h, error, error_cap) != 0)
         return -1;
     src->fps = fps;
-    ax_output_size(src->output_resolution, src->width, src->height,
+    ax_encoder_output_size(enc, src->output_resolution, src->width, src->height,
                    &output_w, &output_h);
     if (!enc->have_geom || enc->geom.w != output_w || enc->geom.h != output_h) {
         if (ax_encoder_alloc_framebuf(enc, output_w, output_h, error, error_cap) != 0) {
@@ -2538,7 +2587,7 @@ static int ax_bind_jpeg_geometry(struct ax_encoder *enc, struct ax_source *src,
 {
     uint32_t w, h;
 
-    ax_output_size(src->output_resolution, width, height, &w, &h);
+    ax_encoder_output_size(enc, src->output_resolution, width, height, &w, &h);
     if ((!enc->have_geom || enc->geom.w != w || enc->geom.h != h) &&
         ax_encoder_alloc_framebuf(enc, w, h, error, error_cap) != 0)
         return -1;
@@ -2633,8 +2682,14 @@ static int ax_copy_secondary_jpeg(struct ax_encoder *enc, struct ax_source *src,
     struct timespec until;
     int rc = 0;
 
+    uint32_t fps = ax_nominal_fps(src->fps);
+    uint64_t wait_ns = (2000000000ull + fps - 1) / fps;
+
+    if (wait_ns < 50000000)
+        wait_ns = 50000000;
     clock_gettime(CLOCK_MONOTONIC, &until);
-    until.tv_nsec += 50000000;
+    until.tv_sec += wait_ns / 1000000000;
+    until.tv_nsec += wait_ns % 1000000000;
     if (until.tv_nsec >= 1000000000) {
         until.tv_sec++;
         until.tv_nsec -= 1000000000;
@@ -2665,6 +2720,7 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
     struct ax_encoder *enc = encoder;
     struct ax_source *src;
     const uint8_t *frame = NULL;
+    bool wait_failed = false;
     uint32_t stride = 0;
     uint32_t gopn;
     int is_idr;
@@ -2914,13 +2970,16 @@ static int32_t ax_encoder_read_packet(void *encoder, struct onekvm_video_packet_
     }
     goto encoded;
 jpeg:
-    rc = ax_jenc_encode(enc);
+    rc = ax_jenc_encode(enc, &wait_failed);
+    pthread_mutex_lock(&src->lock);
+    if (wait_failed || rc == -ETIMEDOUT || rc == -EINTR || rc == -EIO)
+        ax_encoder_close(enc);
+    if (src->jpeg_reads_scale) {
+        src->jpeg_reads_scale = 0;
+        pthread_cond_broadcast(&src->jpeg_cv);
+    }
+    pthread_mutex_unlock(&src->lock);
     if (rc) {
-        if (rc == -ETIMEDOUT || rc == -EINTR || rc == -EIO) {
-            pthread_mutex_lock(&src->lock);
-            ax_encoder_close(enc);
-            pthread_mutex_unlock(&src->lock);
-        }
         ax_err(error, error_cap, "JENC frame unavailable");
         return -1;
     }
@@ -3023,7 +3082,7 @@ static const struct onekvm_video_backend_v1 ax_backend = {
                 ONEKVM_VIDEO_FEATURE_INTERRUPT_READ |
                 ONEKVM_VIDEO_FEATURE_KEYFRAME |
                 ONEKVM_VIDEO_FEATURE_BORROWED_PACKET |
-                ONEKVM_VIDEO_FEATURE_BOUND_ENCODER |
+                ONEKVM_VIDEO_FEATURE_BOUND_ENCODER | ONEKVM_VIDEO_FEATURE_BOUND_ONLY |
                 ONEKVM_VIDEO_FEATURE_LATENCY |
                 ONEKVM_VIDEO_FEATURE_EDID |
                 ONEKVM_VIDEO_FEATURE_SOURCE_COLOR_RANGE |

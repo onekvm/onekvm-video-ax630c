@@ -16,8 +16,15 @@ void __wrap_onekvm_v4l2_transform_destroy(struct onekvm_v4l2_transform *transfor
     pins--;
 }
 
+static unsigned released_jpeg_imports;
+
 int __wrap_ioctl(int fd, unsigned long request, ...)
 {
+    if (fd == 456) {
+        assert(pins == 0 && request == HANTRO_IOCH_RELEASE_DMABUF);
+        released_jpeg_imports++;
+        return 0;
+    }
     assert(fd == 123 && pins == 0);
     assert(request == VIDIOC_STREAMOFF || request == VIDIOC_REQBUFS ||
            request == VIDIOC_QBUF);
@@ -52,6 +59,7 @@ static void test_shared_capture(struct ax_source *src)
         ax_offer_jpeg_frame(src);
         ax_requeue(src);
         assert(src->jpeg_index == 0);
+        src->video_frame_ms = 0;
         assert(ax_video_producing(src, ax_now_ms()));
         src->held = 1;
         src->held_index = 1;
@@ -111,6 +119,54 @@ static void test_capture_waits_for_venc(struct ax_source *src)
     assert(pthread_join(encoder, NULL) == 0);
 }
 
+static void *finish_jenc_job(void *opaque)
+{
+    struct ax_source *src = opaque;
+
+    pthread_mutex_lock(&src->lock);
+    assert(src->jpeg_encoder->scale_phys && released_jpeg_imports == 0);
+    src->jpeg_reads_scale = 0;
+    pthread_cond_broadcast(&src->jpeg_cv);
+    pthread_mutex_unlock(&src->lock);
+    return NULL;
+}
+
+static void test_capture_releases_jpeg_scale(struct ax_source *src)
+{
+    struct ax_encoder jpeg = {
+        .venc_fd = 456, .codec = ONEKVM_VIDEO_CODEC_MJPEG,
+        .scale_phys = 0x40000000, .jpeg_input_stride = 3840,
+    };
+    pthread_t encoder;
+
+    pthread_mutex_lock(&src->lock);
+    src->jpeg_encoder = &jpeg;
+    src->jpeg_reads_scale = 1;
+    jpeg.scale_hw.transform = (struct onekvm_v4l2_transform *)(uintptr_t)3;
+    pins = 1;
+    assert(pthread_create(&encoder, NULL, finish_jenc_job, src) == 0);
+    assert(ax_capture_stop(src) == 0);
+    assert(!pins && !jpeg.scale_phys && !jpeg.jpeg_input_stride);
+    assert(released_jpeg_imports == 1);
+    src->jpeg_encoder = NULL;
+    pthread_mutex_unlock(&src->lock);
+    assert(pthread_join(encoder, NULL) == 0);
+}
+
+static void test_encoder_output_limit(void)
+{
+    struct ax_encoder enc = { .codec = ONEKVM_VIDEO_CODEC_MJPEG };
+    uint32_t width, height;
+
+    ax_encoder_output_size(&enc, 0, 3840, 2160, &width, &height);
+    assert(width == 1920 && height == 1080);
+    ax_encoder_output_size(&enc, 13660768, 3840, 2160, &width, &height);
+    assert(width == 1366 && height == 768);
+    enc.codec = ONEKVM_VIDEO_CODEC_H265;
+    ax_encoder_output_size(&enc, 0, 3840, 2160, &width, &height);
+    assert(width == 3840 && height == 2160);
+}
+
 int main(void)
 {
     struct ax_source src;
@@ -149,6 +205,8 @@ int main(void)
     assert(closes == 2);
     test_shared_capture(&src);
     test_capture_waits_for_venc(&src);
+    test_capture_releases_jpeg_scale(&src);
+    test_encoder_output_limit();
     puts("capture teardown: drain previews, release all DMA-BUF borrowers (preview, snapshot, encoder scaler) before VIN, failed-open cleanup PASS");
     return 0;
 }

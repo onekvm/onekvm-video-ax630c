@@ -4,6 +4,7 @@
 
 #include <jpeglib.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include "vcmd_abi.h"
 #if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #include <arm_neon.h>
@@ -13,6 +14,13 @@
 #define AX_JENC_MODULE 3
 #define AX_JENC_OUTPUT (2u * 1024u * 1024u)
 #define AX_JENC_WORDS 578
+#define AX_JENC_MAX_W 1920u
+#define AX_JENC_MAX_H 1080u
+
+static inline uint32_t ax_jenc_stride(uint32_t width)
+{
+    return ((width + 15) & ~15u) * 2;
+}
 
 static uint8_t ax_jenc_sample(int v)
 {
@@ -163,6 +171,7 @@ struct ax_jenc_header_builder {
     jmp_buf escape;
     unsigned char *table_bytes;
     unsigned long table_size;
+    bool created;
 };
 
 static void ax_jenc_header_error(j_common_ptr jpeg)
@@ -198,6 +207,7 @@ static int ax_jenc_header_prepare(struct ax_jenc_header *header,
     if (setjmp(b->escape))
         goto done;
     jpeg_create_compress(&b->jpeg);
+    b->created = true;
     b->jpeg.input_components = 3;
     b->jpeg.in_color_space = JCS_YCbCr;
     jpeg_set_defaults(&b->jpeg);
@@ -226,7 +236,8 @@ static int ax_jenc_header_prepare(struct ax_jenc_header *header,
     header->quality = quality;
     result = 0;
 done:
-    jpeg_destroy_compress(&b->jpeg);
+    if (b->created || b->jpeg.mem)
+        jpeg_destroy_compress(&b->jpeg);
     free(b->table_bytes);
     free(b);
     return result;

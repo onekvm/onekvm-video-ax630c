@@ -100,5 +100,6 @@ FILES:${PN}-diag:append:onekvm-nanokvm-pro = " ${libexecdir}/onekvm/ax630c-jenc-
 RPROVIDES:${PN} += "onekvm-video-backend"
 AXERA_BRIDGE_MODULE = "kernel-module-lt6911"
 AXERA_BRIDGE_MODULE:onekvm-nanokvm-go = "kernel-module-lt7911-manage"
+RDEPENDS:${PN}:append:onekvm-nanokvm-pro = " kernel-module-ax630c-jenc-vcmd"
 RDEPENDS:${PN} += "${AXERA_BRIDGE_MODULE} kernel-module-open-vin-csi2 kernel-module-open-vin-capture kernel-module-ax630c-venc-vcmd kernel-module-ax630c-tdp onekvm-l10n-en"
 RDEPENDS:${PN} += "kernel-module-hantro-vpu gstreamer1.0-plugins-base-app gstreamer1.0-plugins-bad-v4l2codecs gstreamer1.0-plugins-bad-videoparsersbad"
