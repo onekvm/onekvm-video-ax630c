@@ -282,7 +282,8 @@ TDP 数据通路由 `clk_mm_glb_sel`（MM 全局时钟）驱动，启动默认 2
 Pro 的 AX630C JENC 使用独立的 VCMD 队列、IRQ 与时钟。后端通过
 `/dev/es_jenc` 以 VCMD 模块类型 3 提交命令。帧头包含图片尺寸、量化表和
 标准 Huffman 表，JENC 写出熵编码数据与 EOI。每个输出包都是可独立解码
-的全范围 4:2:0 JPEG。Go 不开放该能力。
+的全范围 4:2:0 JPEG。Pro 的 MJPEG 输出限制于 1920×1080，超出上限的图像
+等比缩小。适用于 4K HDMI 输入的 H.26x 路径保留原输出规格。Go 不开放 MJPEG。
 
 Web 的 MJPEG 模式消费主编码器的 HTTP multipart 流。VNC 可使用绑定同一
 source 的次编码器。source 只打开一条 VIN 队列，H.26x 活跃时由 H.26x
@@ -290,13 +291,15 @@ source 的次编码器。source 只打开一条 VIN 队列，H.26x 活跃时由 
 出队，包括小屏在用、Core 保留空闲 H.26x 绑定的情形。VIN 重新排队前等待
 使用该槽的转换完成，关闭一个编码器后剩余绑定仍持有 VIN。原尺寸
 H.26x 直接编码的 VENC 和 JPEG 的 TDP 可并行读取同一 VIN 槽。重建
-或释放 VIN 前等待正在读取该槽的 VENC 完成。
+或释放 VIN 前等待正在读取该槽的 VENC 和仍借用 TDP 输出的 JENC 完成，
+再释放 JENC 的 TDP 导入。次路等待共享采集帧的预算至少是两个输入帧周期。
 
 TDP 缩放并将有限或全范围 BT.709 YUYV 转为全范围 BT.601 YUYV。定点
 色度系数保留 8-bit RGB 色域边界的舍入余量。TDP 输出 DMA-BUF 保留完整
-JENC MCU 的存储空间并直接导入 JENC，实时像素不经 CPU 拷贝。DMA 路径
-失败时，TDP 可输出可缓存 RGB565，CPU 转换为全范围 YUYV，JPEG 仍由
-JENC 编码。单帧 HTTP 截图和小屏保留各自的转换路径。
+JENC MCU 的内存空间并直接导入 JENC。YUYV 行距按 16 像素对齐，JPEG
+头保留可见尺寸。DMA 失败后先以 250 ms 退避复试，连续失败上限 4 s。
+退避期间使用 TDP 可缓存 RGB565 输出，经 CPU 转换为全范围 YUYV 后送
+JENC。JENC 驱动等待失败时关闭文件描述符，驱动在释放其 DMA 缓冲前排空任务。单帧 HTTP 截图和小屏保留各自的转换路径。
 
 105 Pro Desk 经真实浏览器播放，静态、动态各三轮 5 s 交错测试。
 下表为动态内容三轮的中位数，进程 CPU 以一颗满载核心为 100%。
