@@ -1057,18 +1057,18 @@ static int ax_jenc_copy_capture(struct ax_encoder *enc, struct ax_source *src,
         .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .index = index, .flags = O_CLOEXEC,
     };
     struct onekvm_v4l2_transform_frame frame;
-    int recreated, rc;
+    int rc;
 
     if (ioctl(src->cap_fd, VIDIOC_EXPBUF, &exp) < 0)
         return -errno;
-    rc = ax_tdp_scale_yuyv(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
-                           exp.fd, stride, src->width, src->height, &recreated);
+    rc = ax_tdp_jpeg_rgb_acquire(&enc->scale_hw, &frame, enc->geom.w, enc->geom.h,
+                                exp.fd, stride, src->width, src->height,
+                                atomic_load(&src->full_range));
     close(exp.fd);
     if (rc)
         return rc;
-    ax_jenc_convert(enc->fb_map, frame.data, enc->geom.w, enc->geom.h,
-                    frame.stride, ax_jenc_stride(enc->geom.w),
-                    atomic_load(&src->full_range));
+    ax_jenc_rgb565(enc->fb_map, frame.data, enc->geom.w, enc->geom.h,
+                   frame.stride, ax_jenc_stride(enc->geom.w));
     ax_tdp_snapshot_release(&enc->scale_hw);
     return 0;
 }

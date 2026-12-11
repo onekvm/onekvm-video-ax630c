@@ -85,6 +85,70 @@ static void ax_jenc_convert(uint8_t *out, const uint8_t *in, uint32_t width,
                dst_stride);
 }
 
+static int ax_jenc_expand(unsigned value, unsigned bits)
+{
+    return (value << (8 - bits)) | (value >> (2 * bits - 8));
+}
+
+static void ax_jenc_rgb565(uint8_t *out, const uint8_t *in, uint32_t width,
+                           uint32_t height, uint32_t stride, uint32_t dst_stride)
+{
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *src = in + (size_t)y * stride;
+        uint8_t *dst = out + (size_t)y * dst_stride;
+        uint32_t x = 0;
+#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        for (; x + 32 <= width * 2; x += 32) {
+            uint16x8x2_t pix = vld2q_u16((const uint16_t *)(src + x));
+            uint16x8_t r[2], g[2], b[2];
+
+            for (unsigned i = 0; i < 2; ++i) {
+                uint16x8_t rb = vshrq_n_u16(pix.val[i], 11);
+                uint16x8_t gb = vandq_u16(vshrq_n_u16(pix.val[i], 5), vdupq_n_u16(63));
+                uint16x8_t bb = vandq_u16(pix.val[i], vdupq_n_u16(31));
+
+                r[i] = vorrq_u16(vshlq_n_u16(rb, 3), vshrq_n_u16(rb, 2));
+                g[i] = vorrq_u16(vshlq_n_u16(gb, 2), vshrq_n_u16(gb, 4));
+                b[i] = vorrq_u16(vshlq_n_u16(bb, 3), vshrq_n_u16(bb, 2));
+            }
+            int16x8_t rm = vreinterpretq_s16_u16(vrhaddq_u16(r[0], r[1]));
+            int16x8_t gm = vreinterpretq_s16_u16(vrhaddq_u16(g[0], g[1]));
+            int16x8_t bm = vreinterpretq_s16_u16(vrhaddq_u16(b[0], b[1]));
+            uint8x8x4_t normalized = {{
+                ax_jenc_samples(vreinterpretq_s16_u16(r[0]), 77,
+                                vreinterpretq_s16_u16(g[0]), 150,
+                                vreinterpretq_s16_u16(b[0]), 29, 0),
+                ax_jenc_samples(rm, -43, gm, -85, bm, 128, 128 << 8),
+                ax_jenc_samples(vreinterpretq_s16_u16(r[1]), 77,
+                                vreinterpretq_s16_u16(g[1]), 150,
+                                vreinterpretq_s16_u16(b[1]), 29, 0),
+                ax_jenc_samples(rm, 128, gm, -107, bm, -21, 128 << 8),
+            }};
+
+            vst4_u8(dst + x, normalized);
+        }
+#endif
+        for (; x < width * 2; x += 4) {
+            unsigned p0 = src[x] | (unsigned)src[x + 1] << 8;
+            unsigned p1 = src[x + 2] | (unsigned)src[x + 3] << 8;
+            int r0 = ax_jenc_expand(p0 >> 11, 5), r1 = ax_jenc_expand(p1 >> 11, 5);
+            int g0 = ax_jenc_expand(p0 >> 5 & 63, 6), g1 = ax_jenc_expand(p1 >> 5 & 63, 6);
+            int b0 = ax_jenc_expand(p0 & 31, 5), b1 = ax_jenc_expand(p1 & 31, 5);
+            int r = (r0 + r1 + 1) / 2, g = (g0 + g1 + 1) / 2, b = (b0 + b1 + 1) / 2;
+
+            dst[x] = ax_jenc_sample(77 * r0 + 150 * g0 + 29 * b0);
+            dst[x + 1] = ax_jenc_sample((128 << 8) - 43 * r - 85 * g + 128 * b);
+            dst[x + 2] = ax_jenc_sample(77 * r1 + 150 * g1 + 29 * b1);
+            dst[x + 3] = ax_jenc_sample((128 << 8) + 128 * r - 107 * g - 21 * b);
+        }
+        for (; x < dst_stride; x += 4)
+            memcpy(dst + x, dst + x - 4, 4);
+    }
+    for (uint32_t y = height; y < ((height + 15) & ~15u); y++)
+        memcpy(out + (size_t)y * dst_stride, out + (size_t)(height - 1) * dst_stride,
+               dst_stride);
+}
+
 struct ax_jenc_header {
     uint32_t width, height;
     int quality;

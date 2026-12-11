@@ -97,6 +97,11 @@ static void check_colour(void)
     assert(out[5] < 70 && out[7] > 190);
     for (unsigned i = 1; i < 16; ++i)
         assert(!memcmp(out, out + 32 * i, 32));
+
+    const uint8_t rgb[] = {0, 0, 0xff, 0xff, 0, 0xf8, 0, 0xf8};
+    ax_jenc_rgb565(out, rgb, 4, 1, 8, 32);
+    assert(out[0] == 0 && out[1] == 128 && out[2] == 255 && out[3] == 128);
+    assert(out[4] == 77 && out[5] == 85 && out[6] == 77 && out[7] == 255);
 }
 
 int main(void)
