@@ -71,13 +71,14 @@ int ioctl(int fd, ioctl_request request, ...)
     } else if (code == HANTRO_IOCH_WAIT_CMDBUF) {
         if (!result && captured_ns && dequeued_ns >= captured_ns &&
             submitted_ns >= dequeued_ns && after >= submitted_ns)
-            fprintf(stderr, "ax-schedule: seq=%u age_us=%llu submit_us=%llu prepare_us=%llu wait_us=%llu complete_us=%llu tdp_us=%llu\n",
+            fprintf(stderr, "ax-schedule: seq=%u age_us=%llu submit_us=%llu prepare_us=%llu wait_us=%llu complete_us=%llu tdp_us=%llu dequeue_ns=%llu done_ns=%llu\n",
                 sequence, (unsigned long long)((dequeued_ns - captured_ns) / 1000u),
                 (unsigned long long)((submitted_ns - dequeued_ns) / 1000u),
                 (unsigned long long)((submitted_ns - reserved_ns) / 1000u),
                 (unsigned long long)((after - before) / 1000u),
                 (unsigned long long)((after - captured_ns) / 1000u),
-                (unsigned long long)(tdp_time_ns / 1000u));
+                (unsigned long long)(tdp_time_ns / 1000u),
+                (unsigned long long)dequeued_ns, (unsigned long long)after);
         captured_ns = dequeued_ns = 0;
         tdp_queued_ns = tdp_time_ns = 0;
     }
