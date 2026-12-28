@@ -33,6 +33,12 @@ jobs:
       - name: Run host tests
         run: |
           make -C ax -j4 smoke
+      - name: Check EDID mocks with fortified reads
+        working-directory: ax
+        run: |
+          make -B CC="gcc -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3" build/edid-test build/go-edid-test
+          ./build/edid-test
+          ./build/go-edid-test
       - name: Check rate control with the Go board flags
         working-directory: ax
         run: |
