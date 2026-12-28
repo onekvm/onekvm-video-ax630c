@@ -167,7 +167,7 @@ struct ax_encoder {
     uint32_t codec;
     uint32_t sps_full_range;
     atomic_uint color_info;
-    uint32_t qp;
+    uint32_t qp, pps_qp;
     struct ax_rate rate;
     uint32_t gop;
     uint32_t fps;
@@ -1485,7 +1485,8 @@ static int ax_encode_yuyv(struct ax_encoder *enc, const uint8_t *yuyv,
                               enc->placeholder ? 5 : ax_nominal_fps(enc->bound->fps),
                               enc->gop, is_idr);
     fr.qp = enc->qp;
-    fr.pic_init_qp = enc->rate.initial_qp;
+    /* A live initial-QP change cannot change the decoder's PPS mid-GOP. */
+    fr.pic_init_qp = is_idr ? enc->rate.initial_qp : enc->pps_qp;
     fr.codec = hevc ? ENC_CODEC_HEVC : ENC_CODEC_H264;
     /* Frame-level feedback selects QP; the hardware writes its slice delta
      * against the stable PPS QP in the upper sw7 field. */
@@ -1551,6 +1552,7 @@ static int ax_encode_yuyv(struct ax_encoder *enc, const uint8_t *yuyv,
     enc->packet_key = is_idr ? 1u : 0u;
     ax_rate_commit(&enc->rate, &next_rate, enc->packet_len);
     if (is_idr) {
+        enc->pps_qp = fr.pic_init_qp;
         /* Published only after a successful AU with our actual SPS/VUI.
          * This describes the encoded stream, never the HDMI input depth. */
         uint32_t range = enc->sps_full_range
@@ -2287,7 +2289,8 @@ static int32_t ax_encoder_create(const struct onekvm_video_encoder_config_v1 *co
 {
     struct ax_encoder *enc;
 
-    if (!config || !encoder) {
+    if (!config || !encoder ||
+        config->struct_size < offsetof(struct onekvm_video_encoder_config_v1, bitrate_kbps)) {
         ax_err(error, error_cap, "encoder config missing");
         return -1;
     }
@@ -2325,8 +2328,10 @@ static int32_t ax_encoder_reset(void *encoder,
                                 char *error, uint32_t error_cap)
 {
     struct ax_encoder *enc = encoder;
+    struct ax_rate settings;
 
-    if (!enc || !config) {
+    if (!enc || !config ||
+        config->struct_size < offsetof(struct onekvm_video_encoder_config_v1, bitrate_kbps)) {
         ax_err(error, error_cap, "encoder config missing");
         return -1;
     }
@@ -2335,15 +2340,22 @@ static int32_t ax_encoder_reset(void *encoder,
         ax_err(error, error_cap, "AX video codec unsupported");
         return -1;
     }
-    if (ax_rate_configure(&enc->rate, config)) {
+    if (ax_rate_configure(&settings, config)) {
         ax_err(error, error_cap, "invalid AX630C rate control configuration");
         return -1;
     }
+    uint32_t gop = config->gop > 1 ? (uint32_t)config->gop : enc->gop;
+    if (enc->codec == codec && codec != ONEKVM_VIDEO_CODEC_MJPEG &&
+        enc->fps == settings.fps && enc->gop == gop) {
+        /* Keep the current reference chain, queued keyframe and pacing. */
+        ax_rate_retarget(&enc->rate, &settings);
+        return 0;
+    }
     if (enc->codec != codec)
         ax_encoder_unbind_source(enc, NULL, 0);
-    if (config->gop > 1)
-        enc->gop = (uint32_t)config->gop;
-    enc->fps = (uint32_t)config->fps;
+    enc->rate = settings;
+    enc->gop = gop;
+    enc->fps = settings.fps;
     enc->qp = enc->rate.initial_qp;
     enc->codec = codec;
     enc->force_idr = 1;

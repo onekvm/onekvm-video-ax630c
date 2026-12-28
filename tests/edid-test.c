@@ -98,9 +98,16 @@ int __wrap_close(int fd)
 
 int main(void)
 {
-    FILE *fixture = fopen("../onekvm-nanokvm-machine/share/edid/1080p60.edid.bin", "rb");
-    assert(fixture && fread(snapshot, 1, sizeof(snapshot), fixture) == sizeof(snapshot));
-    fclose(fixture);
+    /* Two checksummed blocks, independent of the distro's EDID directory. */
+    memset(snapshot + 1, 0xff, 6);
+    snapshot[126] = 1;
+    snapshot[128] = 2;
+    for (size_t base = 0; base < sizeof(snapshot); base += 128) {
+        uint8_t sum = 0;
+        for (size_t i = 0; i < 127; ++i)
+            sum += snapshot[base + i];
+        snapshot[base + 127] = (uint8_t)-sum;
+    }
     char error[128];
     struct onekvm_video_edid_caps_v1 caps = {.struct_size = sizeof(caps)};
     struct onekvm_video_edid_blob_v1 blob = {.struct_size = sizeof(blob)};

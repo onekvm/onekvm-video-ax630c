@@ -1,0 +1,41 @@
+name: AX video host tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: ax
+      - name: Check out shared V4L2 transform
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: onekvm/onekvm-video-v4l2
+          ref: 5ec6b59c45a536185843ee073affe9d58dd98754
+          path: onekvm-generic-v4l2
+          persist-credentials: false
+      - name: Install JPEG headers
+        run: sudo apt-get update && sudo apt-get install -y libjpeg-dev
+      - name: Run host tests
+        run: |
+          make -C ax -j4 smoke
+      - name: Check rate control with the Go board flags
+        working-directory: ax
+        run: |
+          gcc -DAXERA_NANOKVM_GO -O2 -Wall -Wextra -Iinclude -Isrc -Ithird_party/vcenc-ewl \
+            tests/rate-control-test.c src/ax_rate.c -lm -o build/go-rate-control
+          ./build/go-rate-control
