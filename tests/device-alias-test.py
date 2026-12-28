@@ -23,12 +23,14 @@ class DeviceAliasTest(unittest.TestCase):
         self.platform.mkdir(parents=True)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        # Character-device checks work without root. Never chmod the real node.
+        # Fixture nodes point to /dev/null. Never change the real node's
+        # group or permissions, even when the host test is run as root.
         for name in ("video0", "video1", "video2", "video7", "media0", "media3"):
             (self.dev / name).symlink_to("/dev/null")
         for name in ALIASES:
             (self.dev / name).symlink_to(self.dev / "video7")
         for name, body in (("modprobe", 'exit "${MOCK_MODPROBE_EXIT:-0}"'),
+                           ("chgrp", "exit 0"),
                            ("chmod", "exit 0")):
             wrapper = self.bin / name
             wrapper.write_text("#!/bin/sh\n" + body + "\n")

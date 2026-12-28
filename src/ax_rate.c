@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 int ax_rate_set_quality(struct ax_rate *rate, double quality)
@@ -46,6 +47,18 @@ int ax_rate_configure(struct ax_rate *rate,
                                      next.min_qp, next.max_qp);
     next.bitrate_kbps = (uint32_t)c.bitrate_kbps;
     next.fps = (uint32_t)c.fps;
+#ifndef AXERA_NANOKVM_GO
+    int adaptive;
+    if (config->struct_size >= sizeof(struct onekvm_video_encoder_options_v1)) {
+        const struct onekvm_video_encoder_options_v1 *options = (const void *)config;
+        adaptive = options->adaptive_compression == 1;
+    } else {
+        const char *opt = getenv("ONEKVM_AX_ADAPTIVE_INTRA_QP");
+        adaptive = opt && !strcmp(opt, "1");
+    }
+    next.adaptive_intra = adaptive && c.bitrate_kbps > 0 &&
+                          !c.initial_qp && !c.min_qp && !c.max_qp;
+#endif
     *rate = next;
     return 0;
 }
@@ -65,6 +78,29 @@ uint32_t ax_rate_target_kbps(const struct ax_rate *rate, uint32_t w, uint32_t h,
     if (target > 50000)
         return 50000;
     return (uint32_t)target;
+}
+
+void ax_rate_retarget(struct ax_rate *rate, const struct ax_rate *settings)
+{
+    struct ax_rate next = *settings;
+    if (rate->ready) {
+        struct vcenc_rc *rc = &next.controller;
+        *rc = rate->controller;
+        next.ready = 1;
+        next.constrained = rate->constrained && next.adaptive_intra &&
+                           next.bitrate_kbps < 2400;
+        rc->qp_min = next.min_qp;
+        rc->qp_max = next.max_qp;
+        vcenc_rc_set_target(rc, 1000.0 * ax_rate_target_kbps(&next, rc->w, rc->h, rc->fps),
+                            rc->fps);
+        rc->qp_seed = vcenc_rc_clampu(rc->qp_seed, rc->qp_min, rc->qp_max);
+        if (rate->initial_qp != next.initial_qp) {
+            /* Apply an explicit new seed at the next scheduled IDR. */
+            rc->qp_seed = next.initial_qp;
+            rc->retargeted = 1;
+        }
+    }
+    *rate = next;
 }
 
 uint32_t ax_rate_prepare(struct ax_rate *rate, struct vcenc_rc *next,
@@ -87,9 +123,26 @@ uint32_t ax_rate_prepare(struct ax_rate *rate, struct vcenc_rc *next,
         vcenc_rc_set_target(rc, target, fps);
         vcenc_rc_set_gop(rc, gop);
     }
+    rate->constrained = rate->adaptive_intra && w == 1920 && h == 1080 && fps == 60 &&
+                        (rate->bitrate_kbps <= 2000 ||
+                         (rate->constrained && rate->bitrate_kbps < 2400));
     /* Commit feedback only after a complete, validated access unit. */
     *next = *rc;
-    return vcenc_rc_pick_qp(next, idr);
+    uint32_t qp = vcenc_rc_pick_qp(next, idr);
+    if (idr && rate->constrained) {
+        /* On a busy desktop the normal CBR decision can already exceed
+         * the seed. Reserve two QP steps of detail over the previous P
+         * frames instead of four. Ignore short runs between recovery IDRs.
+         * pick_qp cleared next's P history, so read the committed GOP. */
+        uint32_t floor = vcenc_rc_seed_qp(codec, vcenc_rc_bpp(next)) + 2;
+        if (rc->gop_p_n >= 4) {
+            long mean_p = lrint(rc->gop_p_qp_sum / rc->gop_p_n);
+            floor = vcenc_rc_clampu(mean_p - 2, floor, VCENC_RC_P_CEIL_LATER - 2);
+        }
+        if (qp < floor)
+            next->pending_qp = next->qp_i = vcenc_rc_clampu(floor, next->qp_min, next->qp_max);
+    }
+    return next->pending_qp;
 }
 
 void ax_rate_commit(struct ax_rate *rate, struct vcenc_rc *next, size_t bytes)

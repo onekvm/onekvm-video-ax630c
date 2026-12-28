@@ -103,11 +103,11 @@ build/vcenc-rc-test: tests/vcenc-rc-test.c $(wildcard third_party/vcenc-ewl/*.h)
 build/edid-quiesce-test: tests/edid-quiesce-test.c src/ax630c_video.c src/ax_edid.c $(TRANSFORM) | build
 	$(CC) $(CFLAGS) -pthread -Wl,--wrap=ioctl -Wl,--wrap=close -o $@ tests/edid-quiesce-test.c src/ax_rate.c src/ax_edid.c src/ax_no_signal.c src/ax_display.c src/ax_tdp.c src/ax_snapshot.c $(TRANSFORM) -lm $(JPEG_LIBS)
 
-build/edid-test: tests/edid-test.c src/ax_edid.c src/ax_edid.h src/ax_platform.h | build
-	$(CC) $(CFLAGS) -Wl,--wrap=open -Wl,--wrap=access -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=close -o $@ tests/edid-test.c src/ax_edid.c
+EDID_WRAP := -Wl,--wrap=open -Wl,--wrap=access -Wl,--wrap=read -Wl,--wrap=__read_chk -Wl,--wrap=write -Wl,--wrap=close
 
-build/go-edid-test: tests/go-edid-test.c src/ax_edid.c src/ax_edid.h src/ax_platform.h | build
-	$(CC) $(CFLAGS) -DAXERA_NANOKVM_GO -Wl,--wrap=open -Wl,--wrap=access -Wl,--wrap=read -Wl,--wrap=write -Wl,--wrap=close -o $@ tests/go-edid-test.c src/ax_edid.c
+build/go-edid-test: CFLAGS += -DAXERA_NANOKVM_GO
+build/edid-test build/go-edid-test: build/%: tests/%.c tests/edid-read.c src/ax_edid.c src/ax_edid.h src/ax_platform.h Makefile | build
+	$(CC) $(CFLAGS) $(EDID_WRAP) -o $@ $(filter %.c,$^)
 
 build/hevc-header-test: tests/hevc-header-test.c third_party/vcenc-ewl/vcenc_hevc_header.h third_party/vcenc-ewl/vcenc_header.h | build
 	$(CC) -O2 -Wall $(INC) -o $@ tests/hevc-header-test.c
