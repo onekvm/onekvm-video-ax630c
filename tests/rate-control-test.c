@@ -103,6 +103,29 @@ static void adaptive_intra(unsigned codec)
     struct vcenc_rc next, retry;
     const unsigned floor = codec == ENC_CODEC_HEVC ? 37 : 39;
 
+    struct onekvm_video_encoder_options_v1 options = { .base = c, .adaptive_compression = 1 };
+    options.base.struct_size = sizeof(options);
+    assert(unsetenv(key) == 0);
+    assert(ax_rate_configure(&rate, &options.base) == 0);
+#ifdef AXERA_NANOKVM_GO
+    assert(!rate.adaptive_intra);
+#else
+    assert(ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1) == floor);
+    ax_rate_commit(&rate, &next, 12000);
+    assert(rate.constrained);
+    assert(setenv(key, "1", 1) == 0);
+    options.adaptive_compression = 0;
+    assert(ax_rate_configure(&settings, &options.base) == 0);
+    ax_rate_retarget(&rate, &settings);
+    assert(!rate.constrained && !rate.adaptive_intra && rate.controller.frames == 1);
+    options.adaptive_compression = 1;
+    assert(ax_rate_configure(&settings, &options.base) == 0);
+    ax_rate_retarget(&rate, &settings);
+    ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1);
+    assert(rate.constrained && rate.controller.frames == 1);
+    options.base.min_qp = 12;
+    assert(ax_rate_configure(&settings, &options.base) == 0 && !settings.adaptive_intra);
+#endif
     assert(setenv(key, "true", 1) == 0);
     assert(ax_rate_configure(&rate, &c) == 0);
     assert(ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1) == 32);

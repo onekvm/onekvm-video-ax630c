@@ -48,8 +48,15 @@ int ax_rate_configure(struct ax_rate *rate,
     next.bitrate_kbps = (uint32_t)c.bitrate_kbps;
     next.fps = (uint32_t)c.fps;
 #ifndef AXERA_NANOKVM_GO
-    const char *opt = getenv("ONEKVM_AX_ADAPTIVE_INTRA_QP");
-    next.adaptive_intra = opt && !strcmp(opt, "1") && c.bitrate_kbps > 0 &&
+    int adaptive;
+    if (config->struct_size >= sizeof(struct onekvm_video_encoder_options_v1)) {
+        const struct onekvm_video_encoder_options_v1 *options = (const void *)config;
+        adaptive = options->adaptive_compression == 1;
+    } else {
+        const char *opt = getenv("ONEKVM_AX_ADAPTIVE_INTRA_QP");
+        adaptive = opt && !strcmp(opt, "1");
+    }
+    next.adaptive_intra = adaptive && c.bitrate_kbps > 0 &&
                           !c.initial_qp && !c.min_qp && !c.max_qp;
 #endif
     *rate = next;
