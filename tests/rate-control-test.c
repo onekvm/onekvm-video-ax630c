@@ -140,6 +140,43 @@ static void adaptive_intra(unsigned codec)
         assert(low[i] ? qp == floor : qp < floor);
         ax_rate_commit(&rate, &next, 12000);
     }
+    /* The first GOP can reach QP 51. Its feedback must not push the
+     * adaptive floor past 44, or ratchet up on subsequent IDRs. */
+    c.bitrate_kbps = 1600;
+    assert(ax_rate_configure(&rate, &c) == 0);
+    for (unsigned i = 0; i < 120; i++) {
+        const int idr = i % 30 == 0;
+        unsigned qp = ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, idr);
+        if (!i)
+            assert(qp == floor);
+        else if (idr) {
+            assert(rate.controller.gop_p_n == 29 && !next.gop_p_n);
+            assert(qp == 44 && next.qp_i == qp && next.pending_qp == qp);
+            assert(ax_rate_prepare(&rate, &retry, codec, 1920, 1080, 60, 30, 1) == qp);
+        }
+        ax_rate_commit(&rate, &next, idr ? 16000 : 64000);
+    }
+    /* Preserve feedback across a retarget but ignore a P sample too
+     * short to describe the scene after a forced keyframe. */
+    c.bitrate_kbps = 2200;
+    assert(ax_rate_configure(&settings, &c) == 0);
+    ax_rate_retarget(&rate, &settings);
+    assert(ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1) == 44);
+    ax_rate_commit(&rate, &next, 16000);
+    ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 0);
+    ax_rate_commit(&rate, &next, 64000);
+    assert(rate.controller.gop_p_n == 1);
+    c.bitrate_kbps = 1800;
+    assert(ax_rate_configure(&settings, &c) == 0);
+    ax_rate_retarget(&rate, &settings);
+    assert(ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1) == floor);
+    for (unsigned count = 3; count <= 4; count++) {
+        rate.controller.gop_p_n = count;
+        rate.controller.gop_p_qp_sum = 43.0 * count;
+        unsigned qp = ax_rate_prepare(&rate, &next, codec, 1920, 1080, 60, 30, 1);
+        assert(qp == (count == 4 ? 41 : floor));
+    }
+
     c.bitrate_kbps = 1500;
     assert(ax_rate_configure(&rate, &c) == 0);
     ax_rate_prepare(&rate, &next, codec, 1280, 720, 60, 30, 1);

@@ -123,8 +123,15 @@ uint32_t ax_rate_prepare(struct ax_rate *rate, struct vcenc_rc *next,
     *next = *rc;
     uint32_t qp = vcenc_rc_pick_qp(next, idr);
     if (idr && rate->constrained) {
-        /* Anchor the floor to the bitrate, never to the previous IDR. */
+        /* On a busy desktop the normal CBR decision can already exceed
+         * the seed. Reserve two QP steps of detail over the previous P
+         * frames instead of four. Ignore short runs between recovery IDRs.
+         * pick_qp cleared next's P history, so read the committed GOP. */
         uint32_t floor = vcenc_rc_seed_qp(codec, vcenc_rc_bpp(next)) + 2;
+        if (rc->gop_p_n >= 4) {
+            long mean_p = lrint(rc->gop_p_qp_sum / rc->gop_p_n);
+            floor = vcenc_rc_clampu(mean_p - 2, floor, VCENC_RC_P_CEIL_LATER - 2);
+        }
         if (qp < floor)
             next->pending_qp = next->qp_i = vcenc_rc_clampu(floor, next->qp_min, next->qp_max);
     }
